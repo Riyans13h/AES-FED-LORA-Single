@@ -1,0 +1,22 @@
+# Fast CPU debug profile for smoke tests.
+#
+# Load with:
+#   ConfigLoader("aes_fedlora/configs").load_profile("debug.yaml")
+
+federated:
+  num_clients: 3
+  buffer_size: 2
+  global_rounds: 2
+  client_fraction: 1.0
+  staleness_weighting: true
+
+training:
+  local_epochs: 1
+  batch_size: 4
+  learning_rate: 0.0001
+  gradient_accumulation_steps: 1
+  dataset_fraction: 0.05
+  dynamic_batch_size: true
+  dataloader_num_workers: 0
+  cpu_power_watts: 65.0
+  mixed_precision: false

@@ -1,0 +1,39 @@
+# Core ML
+torch
+transformers
+datasets
+accelerate
+peft
+
+# Scientific Computing
+numpy
+pandas
+scikit-learn
+scipy
+
+# Configuration
+pyyaml
+
+# Visualization
+matplotlib
+plotly
+seaborn
+
+# Dashboard
+streamlit
+
+# Utilities
+tqdm
+psutil
+aiohttp
+
+# Evaluation
+evaluate
+rouge-score
+nltk
+
+# Experiment Tracking
+tabulate
+
+# Optional
+tensorboard

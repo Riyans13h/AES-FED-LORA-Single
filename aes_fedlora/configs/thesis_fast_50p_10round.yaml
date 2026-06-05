@@ -1,0 +1,47 @@
+# Fast thesis profile for AES-FedLoRA.
+#
+# Purpose:
+# - Faster CPU training than full-data research runs
+# - 50% IMDB data
+# - 10 global rounds
+# - 5 clients with async aggregation K=3
+# - Adaptive early stopping active
+# - DistilBERT + LoRA only
+
+model:
+  model_name: distilbert-base-uncased
+  model_type: distilbert
+  dataset_name: imdb
+  num_labels: 2
+  max_sequence_length: 128
+
+lora:
+  lora_rank: 8
+  lora_alpha: 16
+  lora_dropout: 0.05
+  target_modules:
+    - q_lin
+    - v_lin
+
+federated:
+  num_clients: 5
+  buffer_size: 3
+  global_rounds: 10
+  client_fraction: 1.0
+  staleness_weighting: true
+
+training:
+  local_epochs: 3
+  batch_size: 8
+  learning_rate: 0.00005
+  weight_decay: 0.01
+  warmup_ratio: 0.06
+  early_stopping_epsilon: 0.001
+  early_stopping_patience: 1
+  gradient_accumulation_steps: 2
+  max_grad_norm: 1.0
+  dataset_fraction: 0.5
+  dynamic_batch_size: true
+  dataloader_num_workers: 0
+  cpu_power_watts: 65.0
+  mixed_precision: false

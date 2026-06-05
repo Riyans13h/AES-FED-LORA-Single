@@ -1,0 +1,27 @@
+# CPU UI demo profile.
+#
+# Requested setup:
+# - 5 simulated clients
+# - 5 federated rounds
+# - aggregation after first 3 updates
+# - 2 local epochs
+# - remaining clients are effectively delayed/stalled because aggregation starts
+#   once K=3 updates arrive.
+
+federated:
+  num_clients: 5
+  buffer_size: 3
+  global_rounds: 5
+  client_fraction: 1.0
+  staleness_weighting: true
+
+training:
+  local_epochs: 2
+  batch_size: 4
+  learning_rate: 0.0001
+  gradient_accumulation_steps: 1
+  dataset_fraction: 1.0
+  dynamic_batch_size: true
+  dataloader_num_workers: 0
+  cpu_power_watts: 65.0
+  mixed_precision: false

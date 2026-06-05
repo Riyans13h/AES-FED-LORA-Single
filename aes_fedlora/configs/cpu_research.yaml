@@ -1,0 +1,37 @@
+# CPU research profile for AES-FedLoRA.
+#
+# Load with:
+#   ConfigLoader("aes_fedlora/configs").load_profile("cpu_research.yaml")
+
+model:
+  model_name: distilbert-base-uncased
+  model_type: distilbert
+  dataset_name: imdb
+  num_labels: 2
+  max_sequence_length: 256
+
+lora:
+  lora_rank: 8
+  lora_alpha: 16
+  lora_dropout: 0.05
+  target_modules:
+    - q_lin
+    - v_lin
+
+federated:
+  num_clients: 10
+  buffer_size: 5
+  global_rounds: 20
+  client_fraction: 1.0
+  staleness_weighting: true
+
+training:
+  local_epochs: 3
+  batch_size: 8
+  learning_rate: 0.0001
+  gradient_accumulation_steps: 2
+  dataset_fraction: 1.0
+  dynamic_batch_size: true
+  dataloader_num_workers: 0
+  cpu_power_watts: 65.0
+  mixed_precision: false
