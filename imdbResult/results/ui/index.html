@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AES-FedLoRA Dashboard - Overview</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 0; background: #f6f7f9; color: #172033; }
+    header { background: #111827; color: white; padding: 18px 24px; }
+    nav { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    nav a { color: #dbeafe; border: 1px solid #374151; border-radius: 6px; padding: 8px 10px; text-decoration: none; }
+    nav a.active { background: #2563eb; border-color: #2563eb; color: white; }
+    main { padding: 20px; max-width: 1200px; margin: 0 auto; }
+    section { background: white; border: 1px solid #dde1e7; border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+    h1, h2, h3 { margin: 0 0 12px; }
+    table { border-collapse: collapse; width: 100%; font-size: 14px; }
+    th, td { border: 1px solid #e5e7eb; padding: 8px; text-align: left; }
+    th { background: #eef2f7; }
+    pre { overflow: auto; background: #0f172a; color: #e5e7eb; padding: 12px; border-radius: 6px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+    .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 16px; }
+    .metric { border: 1px solid #dde1e7; border-radius: 8px; padding: 12px; background: #fafafa; }
+    .metric span { display: block; color: #64748b; font-size: 12px; margin-bottom: 6px; }
+    .metric strong { font-size: 22px; }
+    .note { background: #f8fafc; border-left: 4px solid #2563eb; padding: 12px; margin: 0; }
+    img { width: 100%; border: 1px solid #e5e7eb; border-radius: 6px; background: white; }
+    .muted { color: #64748b; }
+    .report { white-space: pre-wrap; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>AES-FedLoRA Dashboard</h1>
+    <div class="muted">CPU sequential federated LoRA fine-tuning results</div>
+    <nav><a href='index.html' class='active'>Overview</a><a href='rounds.html'>Rounds</a><a href='sustainability.html'>Sustainability</a><a href='aggregation.html'>Aggregation</a><a href='reconstruction.html'>Reconstruction</a><a href='plots.html'>Plots</a><a href='reports.html'>Reports</a></nav>
+  </header>
+  <main>
+    
+    <section>
+      <h2>Overall Training Result</h2>
+      <p class='muted'>No training metrics yet. Run training to populate overall results.</p>
+      <p class="note">This dashboard is regenerated from files in <code>aes_fedlora/results</code> and <code>aes_fedlora/logs</code>. After each new training run, refresh the page or restart the UI server to see the newest artifacts.</p>
+    </section>
+    <section>
+      <h2>Latest Round Snapshot</h2>
+      <p class='muted'>No latest round yet. Run training first.</p>
+    </section>
+
+  </main>
+</body>
+</html>

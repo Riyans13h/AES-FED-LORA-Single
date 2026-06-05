@@ -1,0 +1,2 @@
+mode,status,accuracy,f1,loss
+Full AES-FedLoRA,actual run,0.78125,0.7718360071301248,0.5439973659813404

@@ -1,0 +1,16 @@
+# Model and LoRA adapter configuration.
+
+model:
+  model_name: distilbert-base-uncased
+  model_type: distilbert
+  dataset_name: imdb
+  num_labels: 2
+  max_sequence_length: 256
+
+lora:
+  lora_rank: 8
+  lora_alpha: 16
+  lora_dropout: 0.05
+  target_modules:
+    - q_lin
+    - v_lin

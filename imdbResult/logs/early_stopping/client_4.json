@@ -1,0 +1,44 @@
+{
+  "client_id": 4,
+  "config": {
+    "epsilon": 0.001,
+    "max_epochs": 3,
+    "min_epochs": 1,
+    "patience": 1,
+    "restore_best": true
+  },
+  "history": [
+    {
+      "best_loss": 0.5911916699260473,
+      "counter": 0,
+      "epoch": 1,
+      "improvement": null,
+      "loss": 0.5911916699260473,
+      "stop_triggered": false
+    },
+    {
+      "best_loss": 0.5004908684641123,
+      "counter": 0,
+      "epoch": 2,
+      "improvement": 0.09070080146193504,
+      "loss": 0.5004908684641123,
+      "stop_triggered": false
+    },
+    {
+      "best_loss": 0.48388224095106125,
+      "counter": 0,
+      "epoch": 3,
+      "improvement": 0.016608627513051033,
+      "loss": 0.48388224095106125,
+      "stop_triggered": false
+    }
+  ],
+  "report": {
+    "average_improvement": 0.05365471448749304,
+    "best_epoch": 3,
+    "best_loss": 0.48388224095106125,
+    "epochs_saved": 0,
+    "stopping_epoch": null,
+    "total_improvement": 0.10730942897498608
+  }
+}

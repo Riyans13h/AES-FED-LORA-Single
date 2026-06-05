@@ -1,0 +1,17 @@
+# Local training and optimization configuration.
+
+training:
+  learning_rate: 0.0001
+  batch_size: 8
+  local_epochs: 3
+  weight_decay: 0.01
+  warmup_ratio: 0.06
+  early_stopping_epsilon: 0.01
+  early_stopping_patience: 2
+  gradient_accumulation_steps: 2
+  max_grad_norm: 1.0
+  dataset_fraction: 1.0
+  dynamic_batch_size: true
+  dataloader_num_workers: 0
+  cpu_power_watts: 65.0
+  mixed_precision: false

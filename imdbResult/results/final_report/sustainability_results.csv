@@ -1,0 +1,2 @@
+total_local_epochs,average_local_epochs,training_time,communication_volume,energy_consumption,estimated_energy_kwh,carbon_emission,bytes_uploaded,bytes_downloaded,total_communication,communication_per_round,communication_reduction_ratio
+15,3.0,2649.849611257203,491520.0,172240.2247317182,0.04784450686992172,0.021530028091464773,245760.0,245760.0,491520.0,32768.0,0.020833333333333332

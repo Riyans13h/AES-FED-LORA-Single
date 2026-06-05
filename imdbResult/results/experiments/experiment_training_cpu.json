@@ -1,0 +1,321 @@
+{
+  "ended_at": "2026-06-05T14:21:02.796486+00:00",
+  "experiment_id": "experiment_training_cpu",
+  "hyperparameters": {
+    "aggregation_mode": "AES-FedLoRA",
+    "buffer_size": 5,
+    "dataset": "imdb",
+    "early_stopping_epsilon": 0.001,
+    "early_stopping_patience": 1,
+    "learning_rate": 3e-05,
+    "lora_rank": 8,
+    "model": "distilbert-base-uncased",
+    "num_clients": 7,
+    "rounds": 15,
+    "svd_mode": "MODE_B"
+  },
+  "metadata": {
+    "config_snapshot": {
+      "federated": {
+        "allow_stale_updates": false,
+        "buffer_size": 5,
+        "client_fraction": 1.0,
+        "global_rounds": 15,
+        "num_clients": 7,
+        "partition_alpha": 10.0,
+        "staleness_weighting": false
+      },
+      "logging": {
+        "enable_console": true,
+        "enable_file": true,
+        "level": "INFO",
+        "log_dir": "aes_fedlora/logs",
+        "metrics_file": "metrics.jsonl"
+      },
+      "lora": {
+        "lora_alpha": 16,
+        "lora_dropout": 0.05,
+        "lora_rank": 8,
+        "target_modules": [
+          "q_lin",
+          "v_lin"
+        ]
+      },
+      "model": {
+        "dataset_name": "imdb",
+        "max_sequence_length": 128,
+        "model_name": "distilbert-base-uncased",
+        "model_type": "distilbert",
+        "num_labels": 2
+      },
+      "project_description": "Asynchronous early-stopping federated LoRA fine-tuning framework",
+      "project_name": "AES-FedLoRA",
+      "seed": 42,
+      "training": {
+        "batch_size": 8,
+        "cpu_power_watts": 65.0,
+        "dataloader_num_workers": 0,
+        "dataset_fraction": 0.5,
+        "dynamic_batch_size": true,
+        "early_stopping_epsilon": 0.001,
+        "early_stopping_patience": 1,
+        "gradient_accumulation_steps": 2,
+        "learning_rate": 3e-05,
+        "local_epochs": 3,
+        "max_grad_norm": 1.0,
+        "mixed_precision": false,
+        "warmup_ratio": 0.06,
+        "weight_decay": 0.01
+      }
+    },
+    "dataset": "imdb",
+    "hardware": {
+      "cuda_available": false,
+      "cuda_device_count": 0,
+      "platform": "Linux-6.17.0-22-generic-x86_64-with-glibc2.39",
+      "processor": "x86_64"
+    },
+    "hyperparameters": {
+      "aggregation_mode": "AES-FedLoRA",
+      "buffer_size": 5,
+      "dataset": "imdb",
+      "early_stopping_epsilon": 0.001,
+      "early_stopping_patience": 1,
+      "learning_rate": 3e-05,
+      "lora_rank": 8,
+      "model": "distilbert-base-uncased",
+      "num_clients": 7,
+      "rounds": 15,
+      "svd_mode": "MODE_B"
+    },
+    "library_versions": {
+      "pandas": "3.0.3",
+      "python": "3.12.3",
+      "torch": "2.12.0+cpu"
+    },
+    "model": "distilbert-base-uncased",
+    "random_seeds": {
+      "numpy": 42,
+      "python": 42,
+      "torch": 42
+    },
+    "timestamp": "2026-06-05T04:45:11.535355+00:00"
+  },
+  "metrics_history": [
+    {
+      "accuracy": 0.453125,
+      "communication": 2949120.0,
+      "delayed_updates_queued": 0,
+      "energy": 132029.6516641701,
+      "f1": 0.393939393939394,
+      "loss": 0.6948132030665874,
+      "precision": 0.3958333333333333,
+      "recall": 0.42063492063492064,
+      "round": 1,
+      "stale_updates": 0,
+      "staleness": 0.0,
+      "training_time": 2031.2254102180013
+    },
+    {
+      "accuracy": 0.4609375,
+      "communication": 2949120.0,
+      "delayed_updates_queued": 0,
+      "energy": 125349.79975309398,
+      "f1": 0.45692676627928425,
+      "loss": 0.6937885992228985,
+      "precision": 0.4775100401606426,
+      "recall": 0.47916666666666663,
+      "round": 2,
+      "stale_updates": 0,
+      "staleness": 0.0,
+      "training_time": 1928.4584577399073
+    },
+    {
+      "accuracy": 0.53125,
+      "communication": 2949120.0,
+      "delayed_updates_queued": 0,
+      "energy": 135095.48548314313,
+      "f1": 0.48594377510040154,
+      "loss": 0.6879591085016727,
+      "precision": 0.6575757575757576,
+      "recall": 0.5773809523809523,
+      "round": 3,
+      "stale_updates": 0,
+      "staleness": 0.0,
+      "training_time": 2078.392084356048
+    },
+    {
+      "accuracy": 0.4921875,
+      "communication": 2949120.0,
+      "delayed_updates_queued": 0,
+      "energy": 139595.70491197926,
+      "f1": 0.4049917757276693,
+      "loss": 0.6845222413539886,
+      "precision": 0.731404958677686,
+      "recall": 0.5486111111111112,
+      "round": 4,
+      "stale_updates": 0,
+      "staleness": 0.0,
+      "training_time": 2147.6262294150656
+    },
+    {
+      "accuracy": 0.65625,
+      "communication": 2949120.0,
+      "delayed_updates_queued": 0,
+      "energy": 160728.89554982714,
+      "f1": 0.6457861635220126,
+      "loss": 0.6384380497038364,
+      "precision": 0.7377972465581977,
+      "recall": 0.6884920634920635,
+      "round": 5,
+      "stale_updates": 0,
+      "staleness": 0.0,
+      "training_time": 2472.75223922811
+    },
+    {
+      "accuracy": 0.5703125,
+      "communication": 2949120.0,
+      "delayed_updates_queued": 0,
+      "energy": 163959.1105829287,
+      "f1": 0.5263405772724215,
+      "loss": 0.6634562872350216,
+      "precision": 0.7522522522522522,
+      "recall": 0.6180555555555556,
+      "round": 6,
+      "stale_updates": 0,
+      "staleness": 0.0,
+      "training_time": 2522.44785512198
+    },
+    {
+      "accuracy": 0.6875,
+      "communication": 2949120.0,
+      "delayed_updates_queued": 0,
+      "energy": 152495.48724404012,
+      "f1": 0.6761133603238867,
+      "loss": 0.6184463314712048,
+      "precision": 0.7916666666666667,
+      "recall": 0.7222222222222222,
+      "round": 7,
+      "stale_updates": 0,
+      "staleness": 0.0,
+      "training_time": 2346.084419139079
+    },
+    {
+      "accuracy": 0.7109375,
+      "communication": 2949120.0,
+      "delayed_updates_queued": 0,
+      "energy": 152824.9784677857,
+      "f1": 0.7044248892217437,
+      "loss": 0.6123407259583473,
+      "precision": 0.7886842886842886,
+      "recall": 0.7410714285714286,
+      "round": 8,
+      "stale_updates": 0,
+      "staleness": 0.0,
+      "training_time": 2351.1535148890107
+    },
+    {
+      "accuracy": 0.734375,
+      "communication": 2949120.0,
+      "delayed_updates_queued": 0,
+      "energy": 140968.60054712772,
+      "f1": 0.7320197044334975,
+      "loss": 0.5693836584687233,
+      "precision": 0.7813852813852813,
+      "recall": 0.7579365079365079,
+      "round": 9,
+      "stale_updates": 0,
+      "staleness": 0.0,
+      "training_time": 2168.747700725042
+    },
+    {
+      "accuracy": 0.7890625,
+      "communication": 2949120.0,
+      "delayed_updates_queued": 0,
+      "energy": 142613.92207770929,
+      "f1": 0.7820245979186377,
+      "loss": 0.5324621256440878,
+      "precision": 0.7903642469646086,
+      "recall": 0.7787698412698413,
+      "round": 10,
+      "stale_updates": 0,
+      "staleness": 0.0,
+      "training_time": 2194.060339657066
+    },
+    {
+      "accuracy": 0.609375,
+      "communication": 2949120.0,
+      "delayed_updates_queued": 0,
+      "energy": 156180.88888095604,
+      "f1": 0.4791666666666667,
+      "loss": 0.7281132414937019,
+      "precision": 0.7333333333333334,
+      "recall": 0.5555555555555556,
+      "round": 11,
+      "stale_updates": 0,
+      "staleness": 0.0,
+      "training_time": 2402.7829058608622
+    },
+    {
+      "accuracy": 0.5703125,
+      "communication": 2949120.0,
+      "delayed_updates_queued": 0,
+      "energy": 144786.52369968273,
+      "f1": 0.37935290487525347,
+      "loss": 0.703982288017869,
+      "precision": 0.7834645669291338,
+      "recall": 0.5089285714285714,
+      "round": 12,
+      "stale_updates": 0,
+      "staleness": 0.0,
+      "training_time": 2227.484979995119
+    },
+    {
+      "accuracy": 0.5625,
+      "communication": 2949120.0,
+      "delayed_updates_queued": 0,
+      "energy": 155641.9462813696,
+      "f1": 0.36,
+      "loss": 0.6794138886034489,
+      "precision": 0.28125,
+      "recall": 0.5,
+      "round": 13,
+      "stale_updates": 0,
+      "staleness": 0.0,
+      "training_time": 2394.49148125184
+    },
+    {
+      "accuracy": 0.5625,
+      "communication": 2949120.0,
+      "delayed_updates_queued": 0,
+      "energy": 164063.53977845225,
+      "f1": 0.36,
+      "loss": 0.6778622325509787,
+      "precision": 0.28125,
+      "recall": 0.5,
+      "round": 14,
+      "stale_updates": 0,
+      "staleness": 0.0,
+      "training_time": 2524.0544581300346
+    },
+    {
+      "accuracy": 0.78125,
+      "communication": 2949120.0,
+      "delayed_updates_queued": 0,
+      "energy": 172240.2247317182,
+      "f1": 0.7718360071301248,
+      "loss": 0.5439973659813404,
+      "precision": 0.7863202545068929,
+      "recall": 0.7678571428571428,
+      "round": 15,
+      "stale_updates": 0,
+      "staleness": 0.0,
+      "training_time": 2649.849611257203
+    }
+  ],
+  "results": {
+    "method": "AES-FedLoRA",
+    "mode": "cpu_train"
+  },
+  "started_at": "2026-06-05T04:45:11.534939+00:00"
+}

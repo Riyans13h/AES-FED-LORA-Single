@@ -97,6 +97,10 @@ class FederatedConfig:
         global_rounds: Number of global federated rounds. Must be positive.
         client_fraction: Fraction of clients eligible per round.
         staleness_weighting: Whether aggregation should use staleness weights.
+        partition_alpha: Dirichlet alpha for client data partitioning. Larger
+            values create more IID client splits and usually improve accuracy.
+        allow_stale_updates: Whether delayed previous-version client updates
+            may be queued into the next round.
     """
 
     num_clients: int
@@ -104,6 +108,8 @@ class FederatedConfig:
     global_rounds: int
     client_fraction: float
     staleness_weighting: bool
+    partition_alpha: float = 0.5
+    allow_stale_updates: bool = True
 
 
 @dataclass(frozen=True)
@@ -375,6 +381,8 @@ class ConfigLoader:
                 global_rounds=int(federated["global_rounds"]),
                 client_fraction=float(federated["client_fraction"]),
                 staleness_weighting=bool(federated["staleness_weighting"]),
+                partition_alpha=float(federated.get("partition_alpha", 0.5)),
+                allow_stale_updates=bool(federated.get("allow_stale_updates", True)),
             ),
             lora=LoRAConfig(
                 lora_rank=int(lora["lora_rank"]),

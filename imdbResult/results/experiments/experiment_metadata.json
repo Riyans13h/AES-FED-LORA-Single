@@ -1,0 +1,87 @@
+{
+  "config_snapshot": {
+    "federated": {
+      "allow_stale_updates": false,
+      "buffer_size": 5,
+      "client_fraction": 1.0,
+      "global_rounds": 15,
+      "num_clients": 7,
+      "partition_alpha": 10.0,
+      "staleness_weighting": false
+    },
+    "logging": {
+      "enable_console": true,
+      "enable_file": true,
+      "level": "INFO",
+      "log_dir": "aes_fedlora/logs",
+      "metrics_file": "metrics.jsonl"
+    },
+    "lora": {
+      "lora_alpha": 16,
+      "lora_dropout": 0.05,
+      "lora_rank": 8,
+      "target_modules": [
+        "q_lin",
+        "v_lin"
+      ]
+    },
+    "model": {
+      "dataset_name": "imdb",
+      "max_sequence_length": 128,
+      "model_name": "distilbert-base-uncased",
+      "model_type": "distilbert",
+      "num_labels": 2
+    },
+    "project_description": "Asynchronous early-stopping federated LoRA fine-tuning framework",
+    "project_name": "AES-FedLoRA",
+    "seed": 42,
+    "training": {
+      "batch_size": 8,
+      "cpu_power_watts": 65.0,
+      "dataloader_num_workers": 0,
+      "dataset_fraction": 0.5,
+      "dynamic_batch_size": true,
+      "early_stopping_epsilon": 0.001,
+      "early_stopping_patience": 1,
+      "gradient_accumulation_steps": 2,
+      "learning_rate": 3e-05,
+      "local_epochs": 3,
+      "max_grad_norm": 1.0,
+      "mixed_precision": false,
+      "warmup_ratio": 0.06,
+      "weight_decay": 0.01
+    }
+  },
+  "dataset": "imdb",
+  "hardware": {
+    "cuda_available": false,
+    "cuda_device_count": 0,
+    "platform": "Linux-6.17.0-22-generic-x86_64-with-glibc2.39",
+    "processor": "x86_64"
+  },
+  "hyperparameters": {
+    "aggregation_mode": "AES-FedLoRA",
+    "buffer_size": 5,
+    "dataset": "imdb",
+    "early_stopping_epsilon": 0.001,
+    "early_stopping_patience": 1,
+    "learning_rate": 3e-05,
+    "lora_rank": 8,
+    "model": "distilbert-base-uncased",
+    "num_clients": 7,
+    "rounds": 15,
+    "svd_mode": "MODE_B"
+  },
+  "library_versions": {
+    "pandas": "3.0.3",
+    "python": "3.12.3",
+    "torch": "2.12.0+cpu"
+  },
+  "model": "distilbert-base-uncased",
+  "random_seeds": {
+    "numpy": 42,
+    "python": 42,
+    "torch": 42
+  },
+  "timestamp": "2026-06-05T04:45:11.535355+00:00"
+}

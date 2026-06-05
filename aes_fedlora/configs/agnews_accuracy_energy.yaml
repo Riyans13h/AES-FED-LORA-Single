@@ -1,0 +1,48 @@
+# AG News accuracy/energy profile for AES-FedLoRA.
+#
+# Goal:
+# - Target high final-round accuracy on AG News while reducing computation.
+# - Keep Adaptive Early Stopping, LoRA, K-buffer aggregation, SVD restoration,
+#   checkpointing, sustainability metrics, and graph generation.
+# - Disable stale/stalled update reuse to improve accuracy stability.
+# - Use balanced client partitions to reduce client drift.
+
+model:
+  model_name: distilbert-base-uncased
+  model_type: distilbert
+  dataset_name: ag_news
+  num_labels: 4
+  max_sequence_length: 96
+
+lora:
+  lora_rank: 8
+  lora_alpha: 16
+  lora_dropout: 0.05
+  target_modules:
+    - q_lin
+    - v_lin
+
+federated:
+  num_clients: 7
+  buffer_size: 5
+  global_rounds: 15
+  client_fraction: 1.0
+  staleness_weighting: false
+  allow_stale_updates: false
+  partition_alpha: 20.0
+
+training:
+  local_epochs: 2
+  batch_size: 8
+  learning_rate: 0.00005
+  weight_decay: 0.01
+  warmup_ratio: 0.06
+  early_stopping_epsilon: 0.001
+  early_stopping_patience: 1
+  gradient_accumulation_steps: 2
+  max_grad_norm: 1.0
+  dataset_fraction: 0.35
+  dynamic_batch_size: true
+  dataloader_num_workers: 0
+  cpu_power_watts: 65.0
+  mixed_precision: false

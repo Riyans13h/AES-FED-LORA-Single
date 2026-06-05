@@ -1,0 +1,23 @@
+# Global AES-FedLoRA configuration.
+#
+# This file contains system-wide settings that are not tied to a specific
+# model architecture or optimizer schedule.
+
+project:
+  name: AES-FedLoRA
+  description: Asynchronous early-stopping federated LoRA fine-tuning framework
+  seed: 42
+
+federated:
+  num_clients: 10
+  buffer_size: 5
+  global_rounds: 20
+  client_fraction: 1.0
+  staleness_weighting: true
+
+logging:
+  level: INFO
+  log_dir: aes_fedlora/logs
+  metrics_file: metrics.jsonl
+  enable_console: true
+  enable_file: true

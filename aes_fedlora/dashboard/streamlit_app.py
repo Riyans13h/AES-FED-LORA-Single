@@ -101,6 +101,12 @@ def _sidebar() -> None:
     st.sidebar.markdown("**Artifact folders**")
     st.sidebar.code(f"{RESULTS_DIR}\n{LOGS_DIR}")
     st.sidebar.caption("The dashboard reads these files live on every refresh.")
+    st.sidebar.checkbox(
+        "Show early-stopping plots",
+        value=False,
+        key="show_early_stopping_plots",
+        help="Disabled by default because these per-client plots can be noisy while training is running.",
+    )
 
 
 def _overview_page() -> None:
@@ -243,8 +249,9 @@ def _plots_page() -> None:
         "Training Graphs": sorted((RESULTS_DIR / "plots").glob("*.png")),
         "Aggregation Graphs": sorted((RESULTS_DIR / "aggregation").glob("*.png")),
         "Reconstruction Graphs": sorted((RESULTS_DIR / "reconstruction").glob("*.png")),
-        "Early Stopping Graphs": sorted((RESULTS_DIR / "early_stopping").glob("*.png")),
     }
+    if st.session_state.get("show_early_stopping_plots", False):
+        groups["Early Stopping Graphs"] = sorted((RESULTS_DIR / "early_stopping").glob("*.png"))
     for title, paths in groups.items():
         st.subheader(title)
         _show_images(paths)
@@ -330,14 +337,13 @@ def _show_frame(frame: pd.DataFrame, empty_message: str) -> None:
 def _show_images(paths: list[Path]) -> None:
     """Display plot files in a responsive two-column layout."""
 
-    if not paths:
+    valid_paths = [path for path in paths if path.exists() and path.stat().st_size > 0]
+    if not valid_paths:
         st.info("No graphs generated yet.")
         return
 
     columns = st.columns(2)
-    for index, path in enumerate(paths):
-        if not path.exists() or path.stat().st_size == 0:
-            continue
+    for index, path in enumerate(valid_paths):
         with columns[index % 2]:
             st.image(str(path), caption=path.name, use_container_width=True)
 

@@ -96,7 +96,7 @@ def run_training(
     dataset_bundle = _prepare_classification_datasets(config=config, tokenizer=tokenizer)
     client_datasets = DirichletPartitioner(
         num_clients=config.federated.num_clients,
-        alpha=0.5,
+        alpha=config.federated.partition_alpha,
         label_column="labels",
         seed=config.seed,
     ).partition(dataset_bundle["train"])
@@ -128,15 +128,20 @@ def run_training(
 
         round_updates: list[ClientUpdate] = []
         used_client_ids: set[int] = set()
-        if delayed_updates:
+        if config.federated.allow_stale_updates and delayed_updates:
             LOGGER.info(
                 "Submitting %d delayed/stale updates from previous server version(s)",
                 len(delayed_updates),
             )
-        for update in delayed_updates:
-            round_updates.append(update)
-            used_client_ids.add(update.client_id)
-            server.receive_update(update)
+            for update in delayed_updates:
+                round_updates.append(update)
+                used_client_ids.add(update.client_id)
+                server.receive_update(update)
+        elif delayed_updates:
+            LOGGER.info(
+                "Dropping %d delayed updates because allow_stale_updates=false",
+                len(delayed_updates),
+            )
 
         delayed_updates = []
         round_base_model = copy.deepcopy(global_model).to("cpu")
@@ -179,27 +184,38 @@ def run_training(
         if server.update_buffer is not None:
             server.clear_buffer()
 
-        delayed_client_ids = [
-            client_id for client_id in active_client_ids if client_id not in used_client_ids
-        ]
-        for client_id in delayed_client_ids:
-            delayed_update = _train_client_update(
-                client_id=client_id,
-                model=round_base_model,
-                version=round_base_version,
-                client_dataset=client_datasets[client_id],
-                validation_dataset=validation_dataset,
-                tokenizer=tokenizer,
-                config=config,
-            )
-            delayed_updates.append(delayed_update)
-        if delayed_updates:
-            LOGGER.info(
-                "Stalled clients queued for next round: %s with base version %d; current server version is %d",
-                [update.client_id for update in delayed_updates],
-                round_base_version,
-                server.global_version,
-            )
+        if config.federated.allow_stale_updates:
+            delayed_client_ids = [
+                client_id for client_id in active_client_ids if client_id not in used_client_ids
+            ]
+            for client_id in delayed_client_ids:
+                delayed_update = _train_client_update(
+                    client_id=client_id,
+                    model=round_base_model,
+                    version=round_base_version,
+                    client_dataset=client_datasets[client_id],
+                    validation_dataset=validation_dataset,
+                    tokenizer=tokenizer,
+                    config=config,
+                )
+                delayed_updates.append(delayed_update)
+            if delayed_updates:
+                LOGGER.info(
+                    "Stalled clients queued for next round: %s with base version %d; current server version is %d",
+                    [update.client_id for update in delayed_updates],
+                    round_base_version,
+                    server.global_version,
+                )
+        else:
+            skipped_client_ids = [
+                client_id for client_id in active_client_ids if client_id not in used_client_ids
+            ]
+            if skipped_client_ids:
+                LOGGER.info(
+                    "Skipped clients after K=%d aggregation with stale updates disabled: %s",
+                    config.federated.buffer_size,
+                    skipped_client_ids,
+                )
         del round_base_model
 
         evaluator = ModelEvaluator(model=global_model, tokenizer=tokenizer, task_type="classification")

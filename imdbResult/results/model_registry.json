@@ -1,0 +1,18 @@
+{
+  "aes_fedlora_cpu_trained_best": {
+    "experiment_id": "experiment_training_cpu",
+    "metrics": {
+      "accuracy": 0.78125,
+      "f1": 0.7718360071301248,
+      "loss": 0.5439973659813404
+    },
+    "model_id": "aes_fedlora_cpu_trained_best",
+    "path": "aes_fedlora/checkpoints/best_model.pt",
+    "tags": [
+      "cpu",
+      "distilbert",
+      "lora"
+    ],
+    "timestamp": 1780669262.7987103
+  }
+}
