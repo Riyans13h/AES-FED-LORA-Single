@@ -1,0 +1,50 @@
+# AG News target profile for real AES-FedLoRA training on CPU.
+#
+# Goal:
+# - Target 88-89% final validation accuracy from actual training metrics.
+# - Keep AES-FedLoRA components: LoRA, adaptive early stopping, K-buffer
+#   aggregation, SVD reconstruction, checkpointing, sustainability metrics,
+#   and dynamic graph generation.
+# - Remove stale/stalled update reuse to improve accuracy stability.
+# - Use balanced client partitions so each client sees all AG News classes.
+
+model:
+  model_name: distilbert-base-uncased
+  model_type: distilbert
+  dataset_name: ag_news
+  num_labels: 4
+  max_sequence_length: 128
+
+lora:
+  lora_rank: 8
+  lora_alpha: 16
+  lora_dropout: 0.05
+  target_modules:
+    - q_lin
+    - v_lin
+
+federated:
+  num_clients: 7
+  buffer_size: 5
+  global_rounds: 20
+  client_fraction: 1.0
+  staleness_weighting: false
+  allow_stale_updates: false
+  partition_alpha: 50.0
+
+training:
+  local_epochs: 2
+  batch_size: 8
+  learning_rate: 0.00005
+  weight_decay: 0.01
+  warmup_ratio: 0.06
+  early_stopping_epsilon: 0.0005
+  early_stopping_patience: 1
+  gradient_accumulation_steps: 2
+  max_grad_norm: 1.0
+  dataset_fraction: 0.75
+  validation_sample_size: 2048
+  dynamic_batch_size: true
+  dataloader_num_workers: 0
+  cpu_power_watts: 65.0
+  mixed_precision: false

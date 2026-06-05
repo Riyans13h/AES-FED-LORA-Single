@@ -1,0 +1,52 @@
+# AG News balanced profile: speed + accuracy + lower estimated energy.
+#
+# This is the recommended practical CPU profile.
+# It keeps the AES-FedLoRA method intact while reducing computation:
+# - DistilBERT + LoRA only
+# - 7 simulated clients, sequential CPU execution
+# - K=5 aggregation buffer
+# - no stale/stalled update reuse
+# - adaptive early stopping enabled
+# - moderately balanced non-IID partitions
+# - 50% AG News data for faster experiments
+
+model:
+  model_name: distilbert-base-uncased
+  model_type: distilbert
+  dataset_name: ag_news
+  num_labels: 4
+  max_sequence_length: 96
+
+lora:
+  lora_rank: 8
+  lora_alpha: 16
+  lora_dropout: 0.05
+  target_modules:
+    - q_lin
+    - v_lin
+
+federated:
+  num_clients: 7
+  buffer_size: 5
+  global_rounds: 15
+  client_fraction: 1.0
+  staleness_weighting: false
+  allow_stale_updates: false
+  partition_alpha: 30.0
+
+training:
+  local_epochs: 2
+  batch_size: 8
+  learning_rate: 0.00005
+  weight_decay: 0.01
+  warmup_ratio: 0.06
+  early_stopping_epsilon: 0.0005
+  early_stopping_patience: 1
+  gradient_accumulation_steps: 2
+  max_grad_norm: 1.0
+  dataset_fraction: 0.5
+  validation_sample_size: 1024
+  dynamic_batch_size: true
+  dataloader_num_workers: 0
+  cpu_power_watts: 65.0
+  mixed_precision: false

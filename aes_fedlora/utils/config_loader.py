@@ -69,6 +69,8 @@ class TrainingConfig:
         early_stopping_patience: Consecutive non-improving epochs before stop.
         gradient_accumulation_steps: Number of batches accumulated per step.
         max_grad_norm: Gradient clipping norm.
+        validation_sample_size: Maximum validation rows used for per-round
+            evaluation. Larger values produce steadier accuracy/loss graphs.
     """
 
     learning_rate: float
@@ -85,6 +87,7 @@ class TrainingConfig:
     dataloader_num_workers: int = 0
     cpu_power_watts: float = 65.0
     mixed_precision: bool = False
+    validation_sample_size: int = 128
 
 
 @dataclass(frozen=True)
@@ -374,6 +377,7 @@ class ConfigLoader:
                 dataloader_num_workers=int(training.get("dataloader_num_workers", 0)),
                 cpu_power_watts=float(training.get("cpu_power_watts", 65.0)),
                 mixed_precision=bool(training.get("mixed_precision", False)),
+                validation_sample_size=int(training.get("validation_sample_size", 128)),
             ),
             federated=FederatedConfig(
                 num_clients=int(federated["num_clients"]),

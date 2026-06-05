@@ -1,0 +1,52 @@
+# User target profile for AG News AES-FedLoRA training.
+#
+# Objective:
+# - Real accuracy target: 88-89% if reached by actual training.
+# - Balanced speed/accuracy/energy on CPU.
+# - No stale update reuse, so every aggregated update comes from the current
+#   server version.
+# - Adaptive early stopping remains enabled through patience/epsilon settings.
+
+project:
+  seed: 42
+
+model:
+  model_name: distilbert-base-uncased
+  model_type: distilbert
+  dataset_name: ag_news
+  num_labels: 4
+  max_sequence_length: 96
+
+lora:
+  lora_rank: 8
+  lora_alpha: 16
+  lora_dropout: 0.05
+  target_modules:
+    - q_lin
+    - v_lin
+
+federated:
+  num_clients: 7
+  buffer_size: 5
+  global_rounds: 20
+  client_fraction: 1.0
+  staleness_weighting: false
+  allow_stale_updates: false
+  partition_alpha: 10.0
+
+training:
+  learning_rate: 0.00005
+  batch_size: 32
+  local_epochs: 4
+  weight_decay: 0.01
+  warmup_ratio: 0.06
+  early_stopping_epsilon: 0.01
+  early_stopping_patience: 1
+  gradient_accumulation_steps: 1
+  max_grad_norm: 1.0
+  dataset_fraction: 0.75
+  validation_sample_size: 2048
+  dynamic_batch_size: true
+  dataloader_num_workers: 0
+  cpu_power_watts: 65.0
+  mixed_precision: false

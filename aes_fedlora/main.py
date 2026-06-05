@@ -559,7 +559,7 @@ def _prepare_classification_datasets(
             remove_columns=normalized.column_names,
         )
         if split_name == "validation":
-            max_validation_rows = min(len(tokenized), 128)
+            max_validation_rows = min(len(tokenized), config.training.validation_sample_size)
             tokenized = tokenized.select(range(max_validation_rows))
         prepared[split_name] = tokenized
     return prepared
