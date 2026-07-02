@@ -53,7 +53,14 @@ class DatasetLoader:
         """Load the AG News topic classification dataset."""
 
         LOGGER.info("Loading AG News dataset")
-        dataset = load_dataset("ag_news", cache_dir=str(self.cache_dir))
+        try:
+            dataset = load_dataset("fancyzhx/ag_news", cache_dir=str(self.cache_dir))
+        except Exception as exc:
+            LOGGER.warning(
+                "Failed to load canonical AG News repository; falling back to short alias: %s",
+                exc,
+            )
+            dataset = load_dataset("ag_news", cache_dir=str(self.cache_dir))
         return self._ensure_splits(dataset)
 
     def load_emotion(self) -> DatasetDict:

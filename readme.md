@@ -564,3 +564,66 @@ r=8
 10. Thesis Experimental Results Generator
 
 This specification should be sufficient for an implementation agent to build the complete AES-FedLoRA system from scratch.
+
+---
+
+# 17. Command-Line Journal Paper Run
+
+The implementation can be started with journal-paper settings supplied from the
+command line instead of editing source code:
+
+```bash
+python -m aes_fedlora.main \
+  --mode simulation \
+  --profile cpu_research.yaml \
+  --model-name distilbert-base-uncased \
+  --model-type distilbert \
+  --dataset-name imdb \
+  --num-labels 2 \
+  --max-sequence-length 256 \
+  --num-clients 10 \
+  --buffer-size 5 \
+  --global-rounds 20 \
+  --client-fraction 1.0 \
+  --partition-alpha 0.5 \
+  --allow-stale-updates true \
+  --staleness-weighting true \
+  --aggregation-mode MODE_C \
+  --lora-rank 8 \
+  --lora-alpha 16 \
+  --lora-dropout 0.05 \
+  --target-modules q_lin,v_lin \
+  --local-epochs 3 \
+  --batch-size 8 \
+  --learning-rate 0.0001 \
+  --early-stopping-epsilon 0.01 \
+  --early-stopping-patience 2 \
+  --gradient-accumulation-steps 2 \
+  --dataset-fraction 1.0 \
+  --reconstruction-mode MODE_B \
+  --svd-energy-threshold 0.95 \
+  --carbon-intensity 0.45 \
+  --enable-codecarbon true \
+  --codecarbon-project-name AES-FedLoRA
+```
+
+Use `--mode train` for real sequential CPU fine-tuning.
+
+Run the Streamlit dashboard:
+
+```bash
+streamlit run aes_fedlora/dashboard/streamlit_app.py
+```
+
+Run the dependency-light HTML dashboard:
+
+```bash
+python -m aes_fedlora.dashboard.app --host 127.0.0.1 --port 8501
+```
+
+Each run writes paper/result figures under `aes_fedlora/results/plots`,
+`aes_fedlora/results/aggregation`, `aes_fedlora/results/reconstruction`, and a
+combined indexed copy under `aes_fedlora/results/all_figures`.
+
+The paper's `coordinate_median` aggregation reduction is enabled by default.
+Use `--aggregation-reduction weighted_mean` for comparison experiments.

@@ -78,6 +78,7 @@ def test_aes_fedlora_aggregation_correct() -> None:
         current_version=10,
         buffer_size=3,
         mode=WeightingMode.AES_FEDLORA,
+        reduction="weighted_mean",
         round_number=12,
     )
 
@@ -107,7 +108,9 @@ def test_fedavg_mode_works() -> None:
         _update(client_id=1, version=10, epochs=5, value=1.0),
         _update(client_id=2, version=8, epochs=1, value=3.0),
     ]
-    aggregated = AsyncAggregator(current_version=10, buffer_size=2, mode="FedAvg").aggregate(updates)
+    aggregated = AsyncAggregator(
+        current_version=10, buffer_size=2, mode="FedAvg", reduction="weighted_mean"
+    ).aggregate(updates)
 
     assert aggregated.weights == {1: 0.5, 2: 0.5}
     assert torch.allclose(
@@ -123,7 +126,9 @@ def test_fedasync_mode_works() -> None:
         _update(client_id=1, version=10, epochs=5, value=2.0),
         _update(client_id=2, version=1, epochs=1, value=6.0),
     ]
-    aggregated = AsyncAggregator(current_version=10, buffer_size=2, mode="MODE_B").aggregate(updates)
+    aggregated = AsyncAggregator(
+        current_version=10, buffer_size=2, mode="MODE_B", reduction="weighted_mean"
+    ).aggregate(updates)
 
     assert aggregated.weights == {1: 0.5, 2: 0.5}
     assert torch.allclose(
@@ -140,7 +145,9 @@ def test_first_k_updates_only_are_aggregated() -> None:
         _update(client_id=2, version=10, epochs=1, value=3.0),
         _update(client_id=3, version=10, epochs=1, value=100.0),
     ]
-    aggregated = AsyncAggregator(current_version=10, buffer_size=2, mode="MODE_A").aggregate(updates)
+    aggregated = AsyncAggregator(
+        current_version=10, buffer_size=2, mode="MODE_A", reduction="weighted_mean"
+    ).aggregate(updates)
 
     assert aggregated.num_clients == 2
     assert set(aggregated.weights) == {1, 2}
@@ -170,6 +177,23 @@ def test_statistics_and_plots_generated(tmp_path: Path) -> None:
     assert aggregator.last_statistics is not None
     assert aggregator.last_statistics.max_staleness == 2
     assert aggregator.last_statistics.min_staleness == 0
+
+
+def test_coordinate_median_rejects_outlier() -> None:
+    """Paper-default reduction should be robust to an extreme client update."""
+
+    updates = [
+        _update(client_id=1, version=1, epochs=1, value=1.0),
+        _update(client_id=2, version=1, epochs=1, value=2.0),
+        _update(client_id=3, version=1, epochs=1, value=1000.0),
+    ]
+    aggregated = AsyncAggregator(current_version=1, buffer_size=3).aggregate(updates)
+
+    assert torch.allclose(
+        aggregated.aggregated_A["layer.lora_A.default.weight"],
+        torch.full((2, 2), 2.0),
+    )
+    assert aggregated.weights == {1: 1 / 3, 2: 1 / 3, 3: 1 / 3}
 
 
 def test_validation_rejects_invalid_updates() -> None:

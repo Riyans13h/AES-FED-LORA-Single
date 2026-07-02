@@ -104,6 +104,8 @@ class FederatedConfig:
             values create more IID client splits and usually improve accuracy.
         allow_stale_updates: Whether delayed previous-version client updates
             may be queued into the next round.
+        server_learning_rate: Scaling factor applied to each aggregated global
+            LoRA update before it is added to the server model.
     """
 
     num_clients: int
@@ -113,6 +115,7 @@ class FederatedConfig:
     staleness_weighting: bool
     partition_alpha: float = 0.5
     allow_stale_updates: bool = True
+    server_learning_rate: float = 0.2
 
 
 @dataclass(frozen=True)
@@ -316,6 +319,11 @@ class ConfigLoader:
         self._require_positive_number(training["learning_rate"], "training.learning_rate")
         if "dataset_fraction" in training:
             self._require_fraction(training["dataset_fraction"], "training.dataset_fraction")
+        if "server_learning_rate" in federated:
+            self._require_fraction(
+                federated["server_learning_rate"],
+                "federated.server_learning_rate",
+            )
 
         LOGGER.debug("Configuration validation completed")
 
@@ -387,6 +395,7 @@ class ConfigLoader:
                 staleness_weighting=bool(federated["staleness_weighting"]),
                 partition_alpha=float(federated.get("partition_alpha", 0.5)),
                 allow_stale_updates=bool(federated.get("allow_stale_updates", True)),
+                server_learning_rate=float(federated.get("server_learning_rate", 0.2)),
             ),
             lora=LoRAConfig(
                 lora_rank=int(lora["lora_rank"]),

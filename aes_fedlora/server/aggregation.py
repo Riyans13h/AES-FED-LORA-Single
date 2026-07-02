@@ -58,6 +58,7 @@ class AggregationStatistics:
     epoch_distribution: dict[int, int]
     staleness_distribution: dict[int, int]
     mode: str
+    reduction: str
     round_number: int
     num_clients: int
 
@@ -88,6 +89,7 @@ class AsyncAggregator:
     current_version: int
     buffer_size: int = 5
     mode: WeightingMode | str = WeightingMode.AES_FEDLORA
+    reduction: str = "coordinate_median"
     round_number: int = 0
 
     def __post_init__(self) -> None:
@@ -96,6 +98,16 @@ class AsyncAggregator:
         if self.buffer_size <= 0:
             raise ValueError("buffer_size must be greater than zero")
         self.mode = WeightingMode.from_value(self.mode)
+        aliases = {
+            "median": "coordinate_median",
+            "coordinate_median": "coordinate_median",
+            "mean": "weighted_mean",
+            "weighted_mean": "weighted_mean",
+        }
+        normalized_reduction = str(self.reduction).strip().lower().replace("-", "_")
+        if normalized_reduction not in aliases:
+            raise ValueError("reduction must be coordinate_median or weighted_mean")
+        self.reduction = aliases[normalized_reduction]
         self.staleness_calculator = StalenessCalculator()
         self.weight_calculator = WeightCalculator(mode=self.mode)
         self.last_statistics: AggregationStatistics | None = None
@@ -127,14 +139,16 @@ class AsyncAggregator:
             for update, weight in zip(selected_updates, normalized_weights)
         }
 
-        aggregated_A = self.weighted_average(
-            [update.A_delta for update in selected_updates],
-            normalized_weights,
-        )
-        aggregated_B = self.weighted_average(
-            [update.B_delta for update in selected_updates],
-            normalized_weights,
-        )
+        if self.reduction == "coordinate_median":
+            aggregated_A = self.coordinate_median([update.A_delta for update in selected_updates])
+            aggregated_B = self.coordinate_median([update.B_delta for update in selected_updates])
+        else:
+            aggregated_A = self.weighted_average(
+                [update.A_delta for update in selected_updates], normalized_weights
+            )
+            aggregated_B = self.weighted_average(
+                [update.B_delta for update in selected_updates], normalized_weights
+            )
         average_staleness = self.staleness_calculator.compute_average_staleness(staleness_values)
         self.last_statistics = self._build_statistics(
             selected_updates,
@@ -144,9 +158,10 @@ class AsyncAggregator:
         )
 
         LOGGER.info(
-            "Aggregated %d updates in %s mode with average staleness %.4f",
+            "Aggregated %d updates in %s mode using %s with average staleness %.4f",
             len(selected_updates),
             self.mode.value,
+            self.reduction,
             average_staleness,
         )
         return AggregatedUpdate(
@@ -178,6 +193,19 @@ class AsyncAggregator:
             averaged[key] = accumulator
 
         return averaged
+
+    def coordinate_median(self, delta_states: list[LoRAState]) -> LoRAState:
+        """Compute the coordinate-wise median of matching LoRA tensors."""
+
+        if not delta_states:
+            raise ValueError("Cannot reduce empty delta states")
+        medians: LoRAState = {}
+        for key in delta_states[0]:
+            stacked = torch.stack(
+                [state[key].detach().cpu().float() for state in delta_states], dim=0
+            )
+            medians[key] = torch.quantile(stacked, 0.5, dim=0)
+        return medians
 
     def validate_updates(self, updates: list[ClientUpdate]) -> None:
         """Validate update robustness requirements before aggregation."""
@@ -320,6 +348,7 @@ class AsyncAggregator:
             epoch_distribution={update.client_id: int(update.epochs) for update in updates},
             staleness_distribution=staleness_by_client,
             mode=self.mode.value,
+            reduction=self.reduction,
             round_number=self.round_number,
             num_clients=len(updates),
         )

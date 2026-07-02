@@ -26,6 +26,7 @@ streamlit
 tqdm
 psutil
 aiohttp
+codecarbon
 
 # Evaluation
 evaluate

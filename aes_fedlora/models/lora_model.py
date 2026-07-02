@@ -224,7 +224,7 @@ class ModelFactory:
         """Create a model based on ``config.model.model_type``."""
 
         model_type = self.config.model.model_type.strip().lower()
-        if model_type == "distilbert":
+        if model_type in {"distilbert", "tinybert", "minilm", "albert", "sequence_classification"}:
             return self.create_distilbert()
         if model_type in {"tinyllama", "llama", "causal_lm"}:
             return self.create_tinyllama()

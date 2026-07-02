@@ -115,6 +115,31 @@ def _overview_page() -> None:
     metrics = _read_csv("experiments/metrics_history.csv")
     sustainability = _read_csv("sustainability_results.csv")
     server_state = _read_json(LOGS_DIR / "server_state.json")
+    run_config = _read_json(RESULTS_DIR / "run_configuration.json")
+
+    st.header("Run Configuration")
+    federated = run_config.get("federated", {})
+    lora = run_config.get("lora", {})
+    runtime = run_config.get("runtime", {})
+    training = run_config.get("training", {})
+    columns = st.columns(6)
+    columns[0].metric("Clients (N)", _format(federated.get("num_clients")))
+    columns[1].metric("Buffer (K)", _format(federated.get("buffer_size")))
+    columns[2].metric("Rounds", _format(federated.get("global_rounds")))
+    columns[3].metric("LoRA Rank", _format(lora.get("lora_rank")))
+    columns[4].metric("Aggregation", runtime.get("aggregation_reduction", "N/A"))
+    columns[5].metric("SVD", runtime.get("reconstruction_mode", "N/A"))
+
+    st.subheader("Paper Component Verification")
+    component_rows = [
+        {"Component": "LoRA adapters", "Enabled": bool(lora.get("lora_rank"))},
+        {"Component": "Adaptive early stopping", "Enabled": training.get("early_stopping_patience") is not None},
+        {"Component": "First-K asynchronous buffer", "Enabled": bool(federated.get("buffer_size"))},
+        {"Component": "Coordinate-wise median", "Enabled": runtime.get("aggregation_reduction") == "coordinate_median"},
+        {"Component": "SVD denoising", "Enabled": runtime.get("reconstruction_mode") in {"MODE_B", "MODE_C"}},
+        {"Component": "CodeCarbon tracking", "Enabled": bool(runtime.get("enable_codecarbon"))},
+    ]
+    st.dataframe(pd.DataFrame(component_rows), use_container_width=True, hide_index=True)
 
     st.header("Overall Training Result")
     if metrics.empty:
@@ -129,15 +154,14 @@ def _overview_page() -> None:
         columns[3].metric("Final Loss", _format(latest.get("loss")))
         columns[4].metric("Final F1", _format(latest.get("f1")))
 
-        columns = st.columns(5)
-        columns[0].metric("Avg Staleness", _format(latest.get("staleness")))
-        columns[1].metric("Stale Updates", _format(latest.get("stale_updates")))
-        columns[2].metric("Queued Updates", _format(latest.get("delayed_updates_queued")))
-        columns[3].metric("Training Time", f"{_format(latest.get('training_time'))} s")
-        columns[4].metric("Energy Estimate", _format(latest.get("energy")))
+        columns = st.columns(4)
+        columns[0].metric("Training Time", f"{_format(latest.get('training_time'))} s")
+        columns[1].metric("Energy Estimate", _format(latest.get("energy")))
+        columns[2].metric("Communication", _format(latest.get("communication")))
+        columns[3].metric("Carbon Estimate", _format(latest.get("carbon_emission")))
 
         st.subheader("Latest Round")
-        st.dataframe(metrics.tail(1), use_container_width=True)
+        st.dataframe(_hide_stale_columns(metrics.tail(1)), use_container_width=True)
 
     st.subheader("Server State")
     st.json(server_state)
@@ -164,11 +188,9 @@ def _rounds_page() -> None:
         "precision",
         "recall",
         "f1",
-        "staleness",
-        "stale_updates",
-        "delayed_updates_queued",
         "training_time",
         "energy",
+        "carbon_emission",
         "communication",
     ]
     columns = [column for column in preferred if column in metrics.columns]
@@ -185,18 +207,12 @@ def _rounds_page() -> None:
 
     st.subheader("What Happened Per Round")
     for _, row in metrics.sort_values("round").iterrows():
-        stale = int(row.get("stale_updates", 0) or 0)
-        queued = int(row.get("delayed_updates_queued", 0) or 0)
-        event = "server aggregated only fresh updates"
-        if stale > 0:
-            event = f"server used {stale} stale previous-version update(s)"
-        if queued > 0:
-            event += f"; {queued} update(s) queued for the next round"
         st.write(
             f"**Round {_format(row.get('round'))}:** "
             f"accuracy {_format(row.get('accuracy'))}, "
             f"loss {_format(row.get('loss'))}, "
-            f"staleness {_format(row.get('staleness'))}; {event}."
+            f"F1 {_format(row.get('f1'))}, "
+            f"energy {_format(row.get('estimated_energy_kwh'))} kWh."
         )
 
     st.subheader("Server Metrics")
@@ -220,14 +236,14 @@ def _sustainability_page() -> None:
 
 
 def _aggregation_page() -> None:
-    """Show async aggregation, staleness, and weighting details."""
+    """Show aggregation and weighting details."""
 
-    st.header("Aggregation and Staleness")
+    st.header("Aggregation")
     aggregation = _read_json(RESULTS_DIR / "aggregation_stats.json")
-    st.json(aggregation)
+    st.json(_hide_stale_json(aggregation))
 
     st.subheader("Aggregation Graphs")
-    _show_images(sorted((RESULTS_DIR / "aggregation").glob("*.png")))
+    _show_images(_hide_stale_paths(sorted((RESULTS_DIR / "aggregation").glob("*.png"))))
 
 
 def _reconstruction_page() -> None:
@@ -246,8 +262,8 @@ def _plots_page() -> None:
 
     st.header("All Graphs")
     groups = {
-        "Training Graphs": sorted((RESULTS_DIR / "plots").glob("*.png")),
-        "Aggregation Graphs": sorted((RESULTS_DIR / "aggregation").glob("*.png")),
+        "Training Graphs": _hide_stale_paths(sorted((RESULTS_DIR / "plots").glob("*.png"))),
+        "Aggregation Graphs": _hide_stale_paths(sorted((RESULTS_DIR / "aggregation").glob("*.png"))),
         "Reconstruction Graphs": sorted((RESULTS_DIR / "reconstruction").glob("*.png")),
     }
     if st.session_state.get("show_early_stopping_plots", False):
@@ -356,6 +372,35 @@ def _filter_paths(paths: list[Path], keywords: tuple[str, ...]) -> list[Path]:
         for path in paths
         if any(keyword in path.name.lower() for keyword in keywords)
     ]
+
+
+def _hide_stale_paths(paths: list[Path]) -> list[Path]:
+    """Hide stale/stall-related graph files from the UI."""
+
+    blocked = ("stale", "staleness", "delayed", "stall")
+    return [path for path in paths if not any(token in path.name.lower() for token in blocked)]
+
+
+def _hide_stale_columns(frame: pd.DataFrame) -> pd.DataFrame:
+    """Remove stale/stall-related columns before displaying tables."""
+
+    blocked = {"staleness", "stale_updates", "delayed_updates_queued"}
+    return frame.drop(columns=[column for column in blocked if column in frame.columns])
+
+
+def _hide_stale_json(value: Any) -> Any:
+    """Remove stale/stall-related keys from JSON displayed in the dashboard."""
+
+    blocked = {"average_staleness", "max_staleness", "min_staleness", "staleness_distribution"}
+    if isinstance(value, dict):
+        return {
+            key: _hide_stale_json(item)
+            for key, item in value.items()
+            if key not in blocked and "stale" not in key.lower() and "stall" not in key.lower()
+        }
+    if isinstance(value, list):
+        return [_hide_stale_json(item) for item in value]
+    return value
 
 
 def _format(value: Any) -> str:

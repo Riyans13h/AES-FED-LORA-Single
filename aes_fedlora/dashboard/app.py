@@ -107,9 +107,9 @@ class DashboardBuilder:
       <pre>{json.dumps(aggregation, indent=2)}</pre>
     </section>
     <section>
-      <h2>Aggregation and Staleness Graphs</h2>
+      <h2>Aggregation Graphs</h2>
       <div class="grid">
-        {self._image_tags(aggregation_plots)}
+        {self._image_tags(self._hide_stale_paths(aggregation_plots))}
       </div>
     </section>
 """
@@ -129,13 +129,13 @@ class DashboardBuilder:
     <section>
       <h2>Training Graphs</h2>
       <div class="grid">
-        {self._image_tags(plots)}
+        {self._image_tags(self._hide_stale_paths(plots))}
       </div>
     </section>
     <section>
       <h2>Aggregation Graphs</h2>
       <div class="grid">
-        {self._image_tags(aggregation_plots)}
+        {self._image_tags(self._hide_stale_paths(aggregation_plots))}
       </div>
     </section>
     <section>
@@ -289,10 +289,9 @@ class DashboardBuilder:
             ("Best Accuracy", self._format_value(best_accuracy)),
             ("Final Loss", self._format_value(latest.get("loss"))),
             ("Final F1", self._format_value(latest.get("f1"))),
-            ("Avg Staleness", self._format_value(latest.get("staleness"))),
-            ("Stale Updates", self._format_value(latest.get("stale_updates"))),
             ("Training Time", f"{self._format_value(latest.get('training_time'))} s"),
             ("Energy Estimate", self._format_value(latest.get("energy"))),
+            ("Carbon Estimate", self._format_value(latest.get("carbon_emission"))),
             ("Best F1", self._format_value(best_f1)),
         ]
         card_html = "\n".join(
@@ -313,11 +312,9 @@ class DashboardBuilder:
             "precision",
             "recall",
             "f1",
-            "staleness",
-            "stale_updates",
-            "delayed_updates_queued",
             "training_time",
             "energy",
+            "carbon_emission",
             "communication",
         ]
         columns = [column for column in preferred if column in metrics_history.columns]
@@ -334,8 +331,8 @@ class DashboardBuilder:
             ("Accuracy", "accuracy"),
             ("Loss", "loss"),
             ("F1", "f1"),
-            ("Staleness", "staleness"),
-            ("Queued Delays", "delayed_updates_queued"),
+            ("Training Time", "training_time"),
+            ("Energy", "energy"),
         ]
         cards = "\n".join(
             "<div class='metric'>"
@@ -353,24 +350,14 @@ class DashboardBuilder:
 
         rows: list[str] = []
         for _, row in metrics_history.sort_values("round").iterrows():
-            stale = int(row.get("stale_updates", 0) or 0)
-            queued = int(row.get("delayed_updates_queued", 0) or 0)
-            staleness = self._format_value(row.get("staleness"))
             accuracy = self._format_value(row.get("accuracy"))
             loss = self._format_value(row.get("loss"))
-            if stale > 0:
-                event = (
-                    f"server aggregated fresh plus previous-version updates; "
-                    f"{stale} stale update(s) were used"
-                )
-            else:
-                event = "server aggregated only fresh updates"
-            if queued > 0:
-                event += f"; {queued} client update(s) were queued for the next round"
+            f1 = self._format_value(row.get("f1"))
+            energy = self._format_value(row.get("estimated_energy_kwh"))
             rows.append(
                 "<li>"
                 f"<strong>Round {self._format_value(row.get('round'))}</strong>: "
-                f"accuracy {accuracy}, loss {loss}, average staleness {staleness}; {event}."
+                f"accuracy {accuracy}, loss {loss}, F1 {f1}, energy {energy} kWh."
                 "</li>"
             )
         return f"<ul>{''.join(rows)}</ul>"
@@ -394,6 +381,13 @@ class DashboardBuilder:
             for path in paths
             if any(keyword in path.name.lower() for keyword in keywords)
         ]
+
+    @staticmethod
+    def _hide_stale_paths(paths: list[Path]) -> list[Path]:
+        """Hide stale/stall-related graph files from dashboard pages."""
+
+        blocked = ("stale", "staleness", "delayed", "stall")
+        return [path for path in paths if not any(token in path.name.lower() for token in blocked)]
 
     def _markdown_report(self, filename: str) -> str:
         """Render a generated Markdown report as escaped preformatted text."""

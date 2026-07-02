@@ -35,7 +35,7 @@ class DistilBERTLoRA:
             A PEFT model with only LoRA adapter parameters trainable.
         """
 
-        LOGGER.info("Loading DistilBERT sequence classifier: %s", self.model_config.model_name)
+        LOGGER.info("Loading transformer sequence classifier: %s", self.model_config.model_name)
         model = AutoModelForSequenceClassification.from_pretrained(
             self.model_config.model_name,
             num_labels=self.model_config.num_labels,

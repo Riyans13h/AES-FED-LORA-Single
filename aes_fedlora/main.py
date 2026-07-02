@@ -12,13 +12,14 @@ report generation.
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 import argparse
 import copy
 import logging
 import random
+import signal
 import shutil
 
 import numpy as np
@@ -35,7 +36,12 @@ from aes_fedlora.evaluation.benchmark import AblationRunner, BenchmarkRunner, sa
 from aes_fedlora.evaluation.test import ModelEvaluator
 from aes_fedlora.models.lora_model import ModelFactory
 from aes_fedlora.evaluation.report_generator import ReportGenerator
-from aes_fedlora.evaluation.sustainability import SustainabilityAnalyzer
+from aes_fedlora.evaluation.sustainability import (
+    CodeCarbonMeasurement,
+    CodeCarbonTracker,
+    SustainabilityAnalyzer,
+    save_codecarbon_measurements,
+)
 from aes_fedlora.server.aggregation import AsyncAggregator
 from aes_fedlora.server.checkpoint import CheckpointManager
 from aes_fedlora.server.experiment_tracker import ExperimentTracker
@@ -48,19 +54,48 @@ from aes_fedlora.utils.config_loader import AESFedLoRAConfig, ConfigLoader
 LOGGER = logging.getLogger(__name__)
 
 
+class TrainingInterrupted(RuntimeError):
+    """Raised when the user asks the training process to stop gracefully."""
+
+
+@dataclass(frozen=True)
+class RuntimeOptions:
+    """Command-line runtime controls that are not persisted in YAML config."""
+
+    aggregation_mode: str = "MODE_C"
+    aggregation_reduction: str = "coordinate_median"
+    reconstruction_mode: str = "MODE_B"
+    adaptive_rank_svd: bool = False
+    svd_energy_threshold: float = 0.95
+    carbon_intensity: float = 0.45
+    enable_codecarbon: bool = True
+    codecarbon_project_name: str = "AES-FedLoRA"
+
+
 def main() -> None:
     """Run AES-FedLoRA in the requested mode."""
 
     args = _parse_args()
     loader = ConfigLoader(args.config_dir)
     config = loader.load_profile(args.profile) if args.profile else loader.load()
+    config = _apply_cli_config_overrides(config, args)
+    runtime_options = _runtime_options_from_args(args)
     _configure_logging(config)
     _set_seed(config.seed)
 
     if args.mode == "simulation":
-        summary = run_simulation(config=config, output_root=Path(args.output_root))
+        summary = run_simulation(
+            config=config,
+            output_root=Path(args.output_root),
+            runtime_options=runtime_options,
+        )
     else:
-        summary = run_training(config=config, output_root=Path(args.output_root), max_rounds=args.max_rounds)
+        summary = run_training(
+            config=config,
+            output_root=Path(args.output_root),
+            max_rounds=args.max_rounds,
+            runtime_options=runtime_options,
+        )
 
     print("AES-FedLoRA project started successfully.")
     print(f"Round: {summary['round_number']}")
@@ -75,20 +110,29 @@ def run_training(
     config: AESFedLoRAConfig,
     output_root: Path = Path("aes_fedlora"),
     max_rounds: int | None = None,
+    runtime_options: RuntimeOptions | None = None,
 ) -> dict[str, Any]:
-    """Run real sequential CPU DistilBERT LoRA federated fine-tuning."""
+    """Run real sequential CPU transformer LoRA federated fine-tuning."""
 
-    if config.model.model_type.lower() != "distilbert":
-        raise ValueError("CPU training mode currently supports DistilBERT as the primary model")
+    runtime_options = runtime_options or RuntimeOptions()
 
     results_dir = output_root / "results"
     checkpoints_dir = output_root / "checkpoints"
     logs_dir = output_root / "logs"
     for directory in (results_dir, checkpoints_dir, logs_dir):
         directory.mkdir(parents=True, exist_ok=True)
+    _save_run_configuration(config, runtime_options, results_dir, mode="train")
+
+    codecarbon_tracker = CodeCarbonTracker(
+        output_dir=results_dir / "codecarbon",
+        project_name=runtime_options.codecarbon_project_name,
+        output_file="training_emissions.csv",
+        enabled=runtime_options.enable_codecarbon,
+    )
+    codecarbon_tracker.start()
 
     LOGGER.info("Loading DistilBERT LoRA global model")
-    bundle = ModelFactory(config).create_distilbert()
+    bundle = ModelFactory(config).create_model()
     global_model = bundle.model.to("cpu")
     tokenizer = bundle.tokenizer
 
@@ -111,145 +155,255 @@ def run_training(
     experiment_id = tracker.start_experiment(
         config=config,
         experiment_id="experiment_training_cpu",
-        aggregation_mode="AES-FedLoRA",
-        svd_mode="MODE_B",
+        aggregation_mode=runtime_options.aggregation_mode,
+        svd_mode=runtime_options.reconstruction_mode,
         random_seeds={"python": config.seed, "numpy": config.seed, "torch": config.seed},
     )
 
     rounds_to_run = min(max_rounds or config.federated.global_rounds, config.federated.global_rounds)
     latest_metrics: dict[str, Any] = {}
     delayed_updates: list[ClientUpdate] = []
-    for _ in range(rounds_to_run):
-        server.increment_round()
-        if server.update_buffer is not None:
-            server.clear_buffer()
-        active_client_ids = list(range(min(config.federated.num_clients, len(client_datasets))))
-        LOGGER.info("Starting round %d with sequential clients: %s", server.round_number, active_client_ids)
+    all_client_records: list[dict[str, Any]] = []
+    last_round_updates: list[ClientUpdate] = []
+    interrupted = False
+    previous_sigint = signal.getsignal(signal.SIGINT)
+    previous_sigterm = signal.getsignal(signal.SIGTERM)
+    signal.signal(signal.SIGINT, _handle_training_stop)
+    signal.signal(signal.SIGTERM, _handle_training_stop)
+    try:
+        for _ in range(rounds_to_run):
+            server.increment_round()
+            if server.update_buffer is not None:
+                server.clear_buffer()
+            active_client_ids = list(range(min(config.federated.num_clients, len(client_datasets))))
+            LOGGER.info("Starting round %d with sequential clients: %s", server.round_number, active_client_ids)
 
-        round_updates: list[ClientUpdate] = []
-        used_client_ids: set[int] = set()
-        if config.federated.allow_stale_updates and delayed_updates:
-            LOGGER.info(
-                "Submitting %d delayed/stale updates from previous server version(s)",
-                len(delayed_updates),
-            )
-            for update in delayed_updates:
-                round_updates.append(update)
-                used_client_ids.add(update.client_id)
-                server.receive_update(update)
-        elif delayed_updates:
-            LOGGER.info(
-                "Dropping %d delayed updates because allow_stale_updates=false",
-                len(delayed_updates),
-            )
+            round_updates: list[ClientUpdate] = []
+            used_client_ids: set[int] = set()
+            if config.federated.allow_stale_updates and delayed_updates:
+                LOGGER.info(
+                    "Submitting %d delayed/stale updates from previous server version(s)",
+                    len(delayed_updates),
+                )
+                for update in delayed_updates:
+                    round_updates.append(update)
+                    used_client_ids.add(update.client_id)
+                    server.receive_update(update)
+            elif delayed_updates:
+                LOGGER.info(
+                    "Dropping %d delayed updates because allow_stale_updates=false",
+                    len(delayed_updates),
+                )
 
-        delayed_updates = []
-        round_base_model = copy.deepcopy(global_model).to("cpu")
-        round_base_version = server.global_version
+            delayed_updates = []
+            round_base_model = copy.deepcopy(global_model).to("cpu")
+            round_base_version = server.global_version
 
-        for client_id in active_client_ids:
-            if client_id in used_client_ids:
-                continue
-            update = _train_client_update(
-                client_id=client_id,
-                model=global_model,
-                version=server.global_version,
-                client_dataset=client_datasets[client_id],
-                validation_dataset=validation_dataset,
-                tokenizer=tokenizer,
-                config=config,
-            )
-            round_updates.append(update)
-            used_client_ids.add(client_id)
-            server.receive_update(update)
-
-            if server.ready_for_aggregation():
-                break
-
-        if server.update_buffer is None or not server.update_buffer.get_updates():
-            raise RuntimeError("No client updates were collected")
-
-        aggregator = AsyncAggregator(
-            current_version=server.global_version,
-            buffer_size=config.federated.buffer_size,
-            mode="MODE_C",
-            round_number=server.round_number,
-        )
-        aggregated = aggregator.aggregate(server.update_buffer.get_updates())
-        aggregator.save_statistics(results_dir / "aggregation_stats.json")
-        restored = restore_global_adapters(aggregated, rank=config.lora.lora_rank, mode="MODE_B")
-        _apply_restored_delta_to_model(global_model, restored.A_restored, restored.B_restored)
-        server.global_model = global_model
-        server.increment_version()
-        if server.update_buffer is not None:
-            server.clear_buffer()
-
-        if config.federated.allow_stale_updates:
-            delayed_client_ids = [
-                client_id for client_id in active_client_ids if client_id not in used_client_ids
-            ]
-            for client_id in delayed_client_ids:
-                delayed_update = _train_client_update(
+            for client_id in active_client_ids:
+                if client_id in used_client_ids:
+                    continue
+                update = _train_client_update(
                     client_id=client_id,
-                    model=round_base_model,
-                    version=round_base_version,
+                    model=global_model,
+                    version=server.global_version,
                     client_dataset=client_datasets[client_id],
                     validation_dataset=validation_dataset,
                     tokenizer=tokenizer,
                     config=config,
                 )
-                delayed_updates.append(delayed_update)
-            if delayed_updates:
-                LOGGER.info(
-                    "Stalled clients queued for next round: %s with base version %d; current server version is %d",
-                    [update.client_id for update in delayed_updates],
-                    round_base_version,
-                    server.global_version,
-                )
-        else:
-            skipped_client_ids = [
-                client_id for client_id in active_client_ids if client_id not in used_client_ids
-            ]
-            if skipped_client_ids:
-                LOGGER.info(
-                    "Skipped clients after K=%d aggregation with stale updates disabled: %s",
-                    config.federated.buffer_size,
-                    skipped_client_ids,
-                )
-        del round_base_model
+                round_updates.append(update)
+                used_client_ids.add(client_id)
+                server.receive_update(update)
 
-        evaluator = ModelEvaluator(model=global_model, tokenizer=tokenizer, task_type="classification")
-        eval_metrics = evaluator.evaluate(validation_dataset, batch_size=config.training.batch_size)
-        stale_count = sum(update.version < server.global_version - 1 for update in round_updates)
-        latest_metrics = {
-            "loss": eval_metrics.get("loss") or 0.0,
-            "accuracy": eval_metrics.get("accuracy") or 0.0,
-            "precision": eval_metrics.get("precision") or 0.0,
-            "recall": eval_metrics.get("recall") or 0.0,
-            "f1": eval_metrics.get("f1") or 0.0,
-            "communication": float(_estimate_lora_bytes(config, global_model) * len(round_updates)),
-            "energy": sum(update.training_time for update in round_updates) * config.training.cpu_power_watts,
-            "staleness": aggregated.average_staleness,
-            "training_time": sum(update.training_time for update in round_updates),
-            "stale_updates": stale_count,
-            "delayed_updates_queued": len(delayed_updates),
-        }
-        tracker.log_round(server.round_number, latest_metrics)
-        checkpoint_manager.save_checkpoint(
-            global_model=global_model,
-            global_version=server.global_version,
-            round_number=server.round_number,
-            optimizer_state=None,
-            metrics={
-                "loss": latest_metrics["loss"],
-                "accuracy": latest_metrics["accuracy"],
-                "f1": latest_metrics["f1"],
-            },
-            config=config,
+                if server.ready_for_aggregation():
+                    break
+
+            if server.update_buffer is None or not server.update_buffer.get_updates():
+                raise RuntimeError("No client updates were collected")
+
+            aggregator = AsyncAggregator(
+                current_version=server.global_version,
+                buffer_size=config.federated.buffer_size,
+                mode=runtime_options.aggregation_mode,
+                reduction=runtime_options.aggregation_reduction,
+                round_number=server.round_number,
+            )
+            aggregated = aggregator.aggregate(server.update_buffer.get_updates())
+            aggregator.save_statistics(results_dir / "aggregation_stats.json")
+            aggregator.save_plots(results_dir / "aggregation")
+            restored = restore_global_adapters(
+                aggregated,
+                rank=config.lora.lora_rank,
+                mode=runtime_options.reconstruction_mode,
+                adaptive_rank=runtime_options.adaptive_rank_svd,
+                energy_threshold=runtime_options.svd_energy_threshold,
+            )
+            ReconstructionStatistics.save_many(restored.statistics, results_dir / "reconstruction_stats.json")
+            ReconstructionStatistics.save_plots(restored.statistics, results_dir / "reconstruction")
+            _apply_restored_delta_to_model(
+                global_model,
+                restored.A_restored,
+                restored.B_restored,
+                scale=config.federated.server_learning_rate,
+            )
+            server.global_model = global_model
+            server.increment_version()
+            if server.update_buffer is not None:
+                server.clear_buffer()
+
+            if config.federated.allow_stale_updates:
+                delayed_client_ids = [
+                    client_id for client_id in active_client_ids if client_id not in used_client_ids
+                ]
+                for client_id in delayed_client_ids:
+                    delayed_update = _train_client_update(
+                        client_id=client_id,
+                        model=round_base_model,
+                        version=round_base_version,
+                        client_dataset=client_datasets[client_id],
+                        validation_dataset=validation_dataset,
+                        tokenizer=tokenizer,
+                        config=config,
+                    )
+                    delayed_updates.append(delayed_update)
+                if delayed_updates:
+                    LOGGER.info(
+                        "Stalled clients queued for next round: %s with base version %d; current server version is %d",
+                        [update.client_id for update in delayed_updates],
+                        round_base_version,
+                        server.global_version,
+                    )
+            else:
+                skipped_client_ids = [
+                    client_id for client_id in active_client_ids if client_id not in used_client_ids
+                ]
+                if skipped_client_ids:
+                    LOGGER.info(
+                        "Skipped clients after K=%d aggregation with stale updates disabled: %s",
+                        config.federated.buffer_size,
+                        skipped_client_ids,
+                    )
+            del round_base_model
+
+            evaluator = ModelEvaluator(model=global_model, tokenizer=tokenizer, task_type="classification")
+            eval_metrics = evaluator.evaluate(validation_dataset, batch_size=config.training.batch_size)
+            stale_count = sum(update.version < server.global_version - 1 for update in round_updates)
+            round_training_time = sum(update.training_time for update in round_updates)
+            round_energy_watt_seconds = round_training_time * config.training.cpu_power_watts
+            round_energy_kwh = round_energy_watt_seconds / 3_600_000.0
+            round_carbon_kg = round_energy_kwh * runtime_options.carbon_intensity
+            round_communication_bytes = float(_estimate_lora_bytes(config, global_model) * len(round_updates))
+            all_client_records.extend(
+                {
+                    "epochs": update.epochs,
+                    "training_time": update.training_time,
+                    "power": config.training.cpu_power_watts,
+                }
+                for update in round_updates
+            )
+            latest_metrics = {
+                "loss": eval_metrics.get("loss") or 0.0,
+                "accuracy": eval_metrics.get("accuracy") or 0.0,
+                "precision": eval_metrics.get("precision") or 0.0,
+                "recall": eval_metrics.get("recall") or 0.0,
+                "f1": eval_metrics.get("f1") or 0.0,
+                "communication": round_communication_bytes,
+                "communication_mb": round_communication_bytes / (1024 * 1024),
+                "energy": round_energy_watt_seconds,
+                "estimated_energy_kwh": round_energy_kwh,
+                "carbon_emission": round_carbon_kg,
+                "staleness": aggregated.average_staleness,
+                "training_time": round_training_time,
+                "stale_updates": stale_count,
+                "delayed_updates_queued": len(delayed_updates),
+            }
+            tracker.log_round(server.round_number, latest_metrics)
+            checkpoint_manager.save_checkpoint(
+                global_model=global_model,
+                global_version=server.global_version,
+                round_number=server.round_number,
+                optimizer_state=None,
+                metrics={
+                    "loss": latest_metrics["loss"],
+                    "accuracy": latest_metrics["accuracy"],
+                    "f1": latest_metrics["f1"],
+                },
+                config=config,
+            )
+            last_round_updates = round_updates
+            LOGGER.info("Completed round %d metrics=%s", server.round_number, latest_metrics)
+    except TrainingInterrupted:
+        interrupted = True
+        LOGGER.warning(
+            "Training interrupted by user; finalizing artifacts from last completed round %d",
+            _last_completed_round(tracker.metrics_history),
         )
-        LOGGER.info("Completed round %d metrics=%s", server.round_number, latest_metrics)
+    finally:
+        signal.signal(signal.SIGINT, previous_sigint)
+        signal.signal(signal.SIGTERM, previous_sigterm)
 
-    experiment_path = tracker.end_experiment({"method": "AES-FedLoRA", "mode": "cpu_train"})
+    codecarbon_measurement = codecarbon_tracker.stop(scope="training_run")
+    save_codecarbon_measurements(
+        [codecarbon_measurement],
+        results_dir / "codecarbon_measurements.csv",
+    )
+
+    if not tracker.metrics_history:
+        LOGGER.warning("Training stopped before any round completed; no round plots can be generated yet")
+        state_path = server.get_server_state().save(logs_dir / "server_state.json")
+        return {
+            "round_number": 0,
+            "global_version": server.global_version,
+            "updates_received": 0,
+            "buffer_full": False,
+            "ready_for_aggregation": False,
+            "checkpoint": "",
+            "experiment": "",
+            "server_state": str(state_path),
+            "final_report": "",
+        }
+
+    return _finalize_training_run(
+        config=config,
+        output_root=output_root,
+        results_dir=results_dir,
+        checkpoints_dir=checkpoints_dir,
+        logs_dir=logs_dir,
+        global_model=global_model,
+        server=server,
+        tracker=tracker,
+        experiment_id=experiment_id,
+        latest_metrics=latest_metrics,
+        all_client_records=all_client_records,
+        last_round_updates=last_round_updates,
+        interrupted=interrupted,
+        runtime_options=runtime_options,
+        codecarbon_measurement=codecarbon_measurement,
+    )
+
+def _finalize_training_run(
+    config: AESFedLoRAConfig,
+    output_root: Path,
+    results_dir: Path,
+    checkpoints_dir: Path,
+    logs_dir: Path,
+    global_model: torch.nn.Module,
+    server: AESFedServer,
+    tracker: ExperimentTracker,
+    experiment_id: str,
+    latest_metrics: dict[str, Any],
+    all_client_records: list[dict[str, Any]],
+    last_round_updates: list[ClientUpdate],
+    interrupted: bool,
+    runtime_options: RuntimeOptions,
+    codecarbon_measurement: CodeCarbonMeasurement | None = None,
+) -> dict[str, Any]:
+    """Finalize a full or manually interrupted training run."""
+
+    final_status = "manual_stop" if interrupted else "completed"
+    experiment_path = tracker.end_experiment(
+        {"method": "AES-FedLoRA", "mode": "cpu_train", "status": final_status}
+    )
     ModelRegistry(registry_path=results_dir / "model_registry.json").register_model(
         model_id="aes_fedlora_cpu_trained_best",
         path=checkpoints_dir / "best_model.pt",
@@ -262,22 +416,18 @@ def run_training(
         tags=["cpu", "distilbert", "lora"],
     )
 
+    if not all_client_records:
+        all_client_records = [{"epochs": 0, "training_time": 0.0, "power": config.training.cpu_power_watts}]
     sustainability_result = SustainabilityAnalyzer(
-        carbon_intensity=0.45,
+        carbon_intensity=runtime_options.carbon_intensity,
         server_energy=0.0,
         default_cpu_power_watts=config.training.cpu_power_watts,
     ).compute(
-        client_records=[
-            {
-                "epochs": update.epochs,
-                "training_time": update.training_time,
-                "power": config.training.cpu_power_watts,
-            }
-            for update in round_updates
-        ],
+        client_records=all_client_records,
         rounds=server.round_number,
         lora_rank=config.lora.lora_rank,
         model_dimension=_infer_lora_dimension(global_model),
+        codecarbon_measurement=codecarbon_measurement,
     )
     SustainabilityAnalyzer.save(sustainability_result, results_dir / "sustainability_results.csv")
     training_frame = _training_metrics_frame(tracker.metrics_history, config)
@@ -297,8 +447,10 @@ def run_training(
     )
     ablation_frame.to_csv(results_dir / "ablation_results.csv", index=False)
     plot_paths = _save_actual_round_plots(training_frame, results_dir / "plots")
+    plot_paths.extend(_save_research_support_plots(training_frame, results_dir / "plots"))
     if (results_dir / "experiments" / "metrics_history.csv").exists():
         plot_paths.extend(tracker.generate_plots(results_dir / "plots"))
+    plot_paths.extend(_collect_all_result_figures(results_dir))
 
     report_outputs = ReportGenerator(output_dir=results_dir / "final_report").generate(
         benchmark_results=benchmark_frame,
@@ -315,16 +467,30 @@ def run_training(
     )
 
     return {
-        "round_number": server.round_number,
+        "round_number": _last_completed_round(tracker.metrics_history),
         "global_version": server.global_version,
-        "updates_received": len(round_updates),
-        "buffer_full": True,
-        "ready_for_aggregation": True,
-        "checkpoint": str(checkpoints_dir / f"checkpoint_round_{server.round_number}.pt"),
+        "updates_received": len(last_round_updates),
+        "buffer_full": len(last_round_updates) >= config.federated.buffer_size,
+        "ready_for_aggregation": len(last_round_updates) >= config.federated.buffer_size,
+        "checkpoint": str(checkpoints_dir / f"checkpoint_round_{_last_completed_round(tracker.metrics_history)}.pt"),
         "experiment": str(experiment_path),
         "server_state": str(state_path),
         "final_report": str(report_outputs["markdown"]),
     }
+
+
+def _handle_training_stop(signum: int, _frame: Any) -> None:
+    """Convert terminal stop signals into a graceful training interruption."""
+
+    raise TrainingInterrupted(f"Received stop signal {signum}")
+
+
+def _last_completed_round(metrics_history: list[dict[str, Any]]) -> int:
+    """Return the last round that has persisted metrics."""
+
+    if not metrics_history:
+        return 0
+    return int(max(int(row.get("round", 0)) for row in metrics_history))
 
 
 def _train_client_update(
@@ -357,15 +523,28 @@ def _train_client_update(
         del local_model
 
 
-def run_simulation(config: AESFedLoRAConfig, output_root: Path = Path("aes_fedlora")) -> dict[str, Any]:
+def run_simulation(
+    config: AESFedLoRAConfig,
+    output_root: Path = Path("aes_fedlora"),
+    runtime_options: RuntimeOptions | None = None,
+) -> dict[str, Any]:
     """Run a fast local AES-FedLoRA simulation through implemented modules."""
 
+    runtime_options = runtime_options or RuntimeOptions()
     results_dir = output_root / "results"
     checkpoints_dir = output_root / "checkpoints"
     logs_dir = output_root / "logs"
     results_dir.mkdir(parents=True, exist_ok=True)
     checkpoints_dir.mkdir(parents=True, exist_ok=True)
     logs_dir.mkdir(parents=True, exist_ok=True)
+    _save_run_configuration(config, runtime_options, results_dir, mode="simulation")
+    codecarbon_tracker = CodeCarbonTracker(
+        output_dir=results_dir / "codecarbon",
+        project_name=runtime_options.codecarbon_project_name,
+        output_file="simulation_emissions.csv",
+        enabled=runtime_options.enable_codecarbon,
+    )
+    codecarbon_tracker.start()
 
     rank = config.lora.lora_rank
     model_dim = max(rank * 2, 16)
@@ -399,7 +578,8 @@ def run_simulation(config: AESFedLoRAConfig, output_root: Path = Path("aes_fedlo
     aggregator = AsyncAggregator(
         current_version=server.global_version,
         buffer_size=config.federated.buffer_size,
-        mode="MODE_C",
+        mode=runtime_options.aggregation_mode,
+        reduction=runtime_options.aggregation_reduction,
         round_number=server.round_number,
     )
     aggregated = aggregator.aggregate(server.update_buffer.get_updates() if server.update_buffer else [])
@@ -409,7 +589,9 @@ def run_simulation(config: AESFedLoRAConfig, output_root: Path = Path("aes_fedlo
     restored = restore_global_adapters(
         aggregated_update=aggregated,
         rank=rank,
-        mode="MODE_B",
+        mode=runtime_options.reconstruction_mode,
+        adaptive_rank=runtime_options.adaptive_rank_svd,
+        energy_threshold=runtime_options.svd_energy_threshold,
     )
     ReconstructionStatistics.save_many(restored.statistics, results_dir / "reconstruction_stats.json")
     ReconstructionStatistics.save_plots(restored.statistics, results_dir / "reconstruction")
@@ -434,8 +616,8 @@ def run_simulation(config: AESFedLoRAConfig, output_root: Path = Path("aes_fedlo
     experiment_id = tracker.start_experiment(
         config=config,
         experiment_id="experiment_001",
-        aggregation_mode="AES-FedLoRA",
-        svd_mode="MODE_B",
+        aggregation_mode=runtime_options.aggregation_mode,
+        svd_mode=runtime_options.reconstruction_mode,
         random_seeds={"python": config.seed, "numpy": config.seed, "torch": config.seed},
     )
     tracker.log_round(
@@ -463,7 +645,16 @@ def run_simulation(config: AESFedLoRAConfig, output_root: Path = Path("aes_fedlo
         tags=["simulation", "best"],
     )
 
-    sustainability = SustainabilityAnalyzer(carbon_intensity=0.45, server_energy=0.001)
+    codecarbon_measurement = codecarbon_tracker.stop(scope="simulation_run")
+    save_codecarbon_measurements(
+        [codecarbon_measurement],
+        results_dir / "codecarbon_measurements.csv",
+    )
+
+    sustainability = SustainabilityAnalyzer(
+        carbon_intensity=runtime_options.carbon_intensity,
+        server_energy=0.001,
+    )
     sustainability_result = sustainability.compute(
         client_records=[
             {"epochs": update.epochs, "training_time": update.training_time, "power": 0.05}
@@ -472,6 +663,7 @@ def run_simulation(config: AESFedLoRAConfig, output_root: Path = Path("aes_fedlo
         rounds=server.round_number,
         lora_rank=rank,
         model_dimension=model_dim,
+        codecarbon_measurement=codecarbon_measurement,
     )
     sustainability.save(sustainability_result, results_dir / "sustainability_results.csv")
     feasibility_path = _write_cpu_feasibility_report(
@@ -496,6 +688,7 @@ def run_simulation(config: AESFedLoRAConfig, output_root: Path = Path("aes_fedlo
         output_dir=results_dir / "plots",
     )
     plot_paths.extend(tracker.generate_plots(results_dir / "plots"))
+    plot_paths.extend(_collect_all_result_figures(results_dir))
 
     report_outputs = ReportGenerator(output_dir=results_dir / "final_report").generate(
         benchmark_results=benchmark_frame,
@@ -569,16 +762,19 @@ def _apply_restored_delta_to_model(
     model: torch.nn.Module,
     A_restored: LoRAState,
     B_restored: LoRAState,
+    scale: float = 1.0,
 ) -> None:
     """Apply restored LoRA deltas to the global model adapter weights."""
 
+    if scale <= 0 or scale > 1:
+        raise ValueError("server LoRA update scale must be in the interval (0, 1]")
     state = model.state_dict()
     with torch.no_grad():
         for name, delta in {**A_restored, **B_restored}.items():
             if name in state:
                 target = state[name].detach().cpu()
                 aligned_delta = _align_delta_shape(delta.detach().cpu(), target.shape).to(target.dtype)
-                state[name] = target + aligned_delta
+                state[name] = target + aligned_delta * scale
     model.load_state_dict(state, strict=False)
 
 
@@ -707,7 +903,10 @@ def _training_metrics_frame(
                 "recall",
                 "f1",
                 "communication",
+                "communication_mb",
                 "energy",
+                "estimated_energy_kwh",
+                "carbon_emission",
                 "staleness",
                 "training_time",
                 "stale_updates",
@@ -751,8 +950,183 @@ def _save_actual_round_plots(frame: pd.DataFrame, output_dir: Path) -> list[Path
         figure.tight_layout()
         figure.savefig(plot_path)
         plt.close(figure)
+        _save_plot_source_csv(
+            frame=frame,
+            columns=["round", metric],
+            output_path=plot_path.with_suffix(".csv"),
+        )
         saved.append(plot_path)
     return saved
+
+
+def _save_research_support_plots(frame: pd.DataFrame, output_dir: Path) -> list[Path]:
+    """Generate thesis-support plots from actual per-round training metrics."""
+
+    if frame.empty or "round" not in frame:
+        return []
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    import os
+
+    os.environ.setdefault("MPLCONFIGDIR", str(output_dir / ".matplotlib"))
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    saved: list[Path] = []
+
+    single_metric_plots = [
+        ("f1", "round_vs_f1.png", "Round vs F1 Score", "F1 Score"),
+        ("training_time", "round_vs_training_time.png", "Round vs Training Time", "Seconds"),
+        ("communication_mb", "round_vs_communication_mb.png", "Round vs Communication", "MB"),
+        ("estimated_energy_kwh", "round_vs_energy_kwh.png", "Round vs Estimated Energy", "kWh"),
+        ("carbon_emission", "round_vs_carbon_emission.png", "Round vs CO2 Emission", "kgCO2"),
+        ("staleness", "round_vs_staleness.png", "Round vs Average Staleness", "Staleness"),
+        ("stale_updates", "round_vs_stale_updates.png", "Round vs Stale Updates", "Count"),
+    ]
+    for metric, filename, title, ylabel in single_metric_plots:
+        if metric not in frame:
+            continue
+        plot_path = output_dir / filename
+        figure, axis = plt.subplots(figsize=(8, 4))
+        axis.plot(frame["round"], frame[metric], marker="o", linewidth=2)
+        axis.set_title(title)
+        axis.set_xlabel("Round")
+        axis.set_ylabel(ylabel)
+        axis.grid(True, alpha=0.25)
+        figure.tight_layout()
+        figure.savefig(plot_path)
+        plt.close(figure)
+        _save_plot_source_csv(
+            frame=frame,
+            columns=["round", metric],
+            output_path=plot_path.with_suffix(".csv"),
+        )
+        saved.append(plot_path)
+
+    cumulative_plots = [
+        ("estimated_energy_kwh", "cumulative_energy_kwh.png", "Cumulative Estimated Energy", "kWh"),
+        ("carbon_emission", "cumulative_carbon_emission.png", "Cumulative CO2 Emission", "kgCO2"),
+        ("communication_mb", "cumulative_communication_mb.png", "Cumulative Communication", "MB"),
+        ("training_time", "cumulative_training_time.png", "Cumulative Training Time", "Seconds"),
+    ]
+    for metric, filename, title, ylabel in cumulative_plots:
+        if metric not in frame:
+            continue
+        plot_path = output_dir / filename
+        figure, axis = plt.subplots(figsize=(8, 4))
+        axis.plot(frame["round"], frame[metric].cumsum(), marker="o", linewidth=2)
+        axis.set_title(title)
+        axis.set_xlabel("Round")
+        axis.set_ylabel(ylabel)
+        axis.grid(True, alpha=0.25)
+        figure.tight_layout()
+        figure.savefig(plot_path)
+        plt.close(figure)
+        source = frame.loc[:, ["round", metric]].copy()
+        source[f"cumulative_{metric}"] = source[metric].cumsum()
+        _save_plot_source_csv(
+            frame=source,
+            columns=["round", metric, f"cumulative_{metric}"],
+            output_path=plot_path.with_suffix(".csv"),
+        )
+        saved.append(plot_path)
+
+    if {"accuracy", "estimated_energy_kwh"}.issubset(frame.columns):
+        plot_path = output_dir / "accuracy_vs_energy.png"
+        figure, axis = plt.subplots(figsize=(8, 4))
+        axis.scatter(frame["estimated_energy_kwh"], frame["accuracy"], s=55)
+        axis.plot(frame["estimated_energy_kwh"], frame["accuracy"], alpha=0.5)
+        axis.set_title("Accuracy vs Estimated Energy")
+        axis.set_xlabel("Estimated Energy per Round (kWh)")
+        axis.set_ylabel("Accuracy")
+        axis.grid(True, alpha=0.25)
+        figure.tight_layout()
+        figure.savefig(plot_path)
+        plt.close(figure)
+        _save_plot_source_csv(
+            frame=frame,
+            columns=["round", "estimated_energy_kwh", "accuracy"],
+            output_path=plot_path.with_suffix(".csv"),
+        )
+        saved.append(plot_path)
+
+    if {"accuracy", "carbon_emission"}.issubset(frame.columns):
+        plot_path = output_dir / "accuracy_vs_carbon_emission.png"
+        figure, axis = plt.subplots(figsize=(8, 4))
+        axis.scatter(frame["carbon_emission"], frame["accuracy"], s=55)
+        axis.plot(frame["carbon_emission"], frame["accuracy"], alpha=0.5)
+        axis.set_title("Accuracy vs CO2 Emission")
+        axis.set_xlabel("CO2 Emission per Round (kgCO2)")
+        axis.set_ylabel("Accuracy")
+        axis.grid(True, alpha=0.25)
+        figure.tight_layout()
+        figure.savefig(plot_path)
+        plt.close(figure)
+        _save_plot_source_csv(
+            frame=frame,
+            columns=["round", "carbon_emission", "accuracy"],
+            output_path=plot_path.with_suffix(".csv"),
+        )
+        saved.append(plot_path)
+
+    return saved
+
+
+def _save_plot_source_csv(frame: pd.DataFrame, columns: list[str], output_path: Path) -> Path:
+    """Save the exact data points used by one generated plot."""
+
+    available_columns = [column for column in columns if column in frame.columns]
+    if not available_columns:
+        return output_path
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    frame.loc[:, available_columns].to_csv(output_path, index=False)
+    return output_path
+
+
+def _collect_all_result_figures(results_dir: Path) -> list[Path]:
+    """Copy every generated result PNG into one indexed figure directory."""
+
+    figure_dir = results_dir / "all_figures"
+    figure_dir.mkdir(parents=True, exist_ok=True)
+    saved: list[Path] = []
+    rows: list[dict[str, str]] = []
+    for source in sorted(results_dir.rglob("*.png")):
+        if figure_dir in source.parents:
+            continue
+        relative = source.relative_to(results_dir)
+        filename = "__".join(relative.parts)
+        target = figure_dir / filename
+        shutil.copy2(source, target)
+        saved.append(target)
+        rows.append({"figure": str(target), "source": str(source)})
+
+    if rows:
+        pd.DataFrame(rows).to_csv(figure_dir / "figure_index.csv", index=False)
+    return saved
+
+
+def _save_run_configuration(
+    config: AESFedLoRAConfig,
+    runtime_options: RuntimeOptions,
+    results_dir: Path,
+    mode: str,
+) -> Path:
+    """Persist resolved YAML and CLI settings for reports and dashboards."""
+
+    path = results_dir / "run_configuration.json"
+    payload = {
+        "mode": mode,
+        "project": config.project_name,
+        "model": asdict(config.model),
+        "training": asdict(config.training),
+        "federated": asdict(config.federated),
+        "lora": asdict(config.lora),
+        "runtime": asdict(runtime_options),
+    }
+    path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    return path
 
 
 def _write_cpu_feasibility_report(
@@ -786,6 +1160,7 @@ def _write_cpu_feasibility_report(
 - Batch size: `{config.training.batch_size}`
 - Gradient accumulation: `{config.training.gradient_accumulation_steps}`
 - LoRA rank: `{config.lora.lora_rank}`
+- Server learning rate: `{config.federated.server_learning_rate}`
 
 ## Estimated Runtime
 
@@ -846,6 +1221,184 @@ def _set_seed(seed: int) -> None:
     torch.manual_seed(seed)
 
 
+def _str_to_bool(value: str) -> bool:
+    """Parse a command-line boolean value."""
+
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "y", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "n", "off"}:
+        return False
+    raise argparse.ArgumentTypeError(f"Expected a boolean value, got: {value}")
+
+
+def _runtime_options_from_args(args: argparse.Namespace) -> RuntimeOptions:
+    """Build runtime-only options from parsed command-line arguments."""
+
+    if args.svd_energy_threshold <= 0 or args.svd_energy_threshold > 1:
+        raise ValueError("--svd-energy-threshold must be in the interval (0, 1]")
+    if args.carbon_intensity < 0:
+        raise ValueError("--carbon-intensity cannot be negative")
+    return RuntimeOptions(
+        aggregation_mode=args.aggregation_mode,
+        aggregation_reduction=args.aggregation_reduction,
+        reconstruction_mode=args.reconstruction_mode,
+        adaptive_rank_svd=args.adaptive_rank_svd,
+        svd_energy_threshold=args.svd_energy_threshold,
+        carbon_intensity=args.carbon_intensity,
+        enable_codecarbon=args.enable_codecarbon,
+        codecarbon_project_name=args.codecarbon_project_name,
+    )
+
+
+def _apply_cli_config_overrides(
+    config: AESFedLoRAConfig,
+    args: argparse.Namespace,
+) -> AESFedLoRAConfig:
+    """Apply explicit command-line overrides to the loaded YAML config."""
+
+    project_overrides = _present_overrides(
+        {
+            "seed": args.seed,
+            "project_name": args.project_name,
+            "project_description": args.project_description,
+        }
+    )
+    model_overrides = _present_overrides(
+        {
+            "model_name": args.model_name,
+            "model_type": args.model_type,
+            "dataset_name": args.dataset_name,
+            "num_labels": args.num_labels,
+            "max_sequence_length": args.max_sequence_length,
+        }
+    )
+    training_overrides = _present_overrides(
+        {
+            "learning_rate": args.learning_rate,
+            "batch_size": args.batch_size,
+            "local_epochs": args.local_epochs,
+            "weight_decay": args.weight_decay,
+            "warmup_ratio": args.warmup_ratio,
+            "early_stopping_epsilon": args.early_stopping_epsilon,
+            "early_stopping_patience": args.early_stopping_patience,
+            "gradient_accumulation_steps": args.gradient_accumulation_steps,
+            "max_grad_norm": args.max_grad_norm,
+            "dataset_fraction": args.dataset_fraction,
+            "dynamic_batch_size": args.dynamic_batch_size,
+            "dataloader_num_workers": args.dataloader_num_workers,
+            "cpu_power_watts": args.cpu_power_watts,
+            "mixed_precision": args.mixed_precision,
+            "validation_sample_size": args.validation_sample_size,
+        }
+    )
+    federated_overrides = _present_overrides(
+        {
+            "num_clients": args.num_clients,
+            "buffer_size": args.buffer_size,
+            "global_rounds": args.global_rounds,
+            "client_fraction": args.client_fraction,
+            "staleness_weighting": args.staleness_weighting,
+            "partition_alpha": args.partition_alpha,
+            "allow_stale_updates": args.allow_stale_updates,
+            "server_learning_rate": args.server_learning_rate,
+        }
+    )
+    lora_overrides = _present_overrides(
+        {
+            "lora_rank": args.lora_rank,
+            "lora_alpha": args.lora_alpha,
+            "lora_dropout": args.lora_dropout,
+            "target_modules": _parse_target_modules(args.target_modules),
+        }
+    )
+
+    if project_overrides:
+        config = replace(config, **project_overrides)
+    if model_overrides:
+        config = replace(config, model=replace(config.model, **model_overrides))
+    if training_overrides:
+        config = replace(config, training=replace(config.training, **training_overrides))
+    if federated_overrides:
+        config = replace(config, federated=replace(config.federated, **federated_overrides))
+    if lora_overrides:
+        config = replace(config, lora=replace(config.lora, **lora_overrides))
+
+    _validate_runtime_config(config)
+    return config
+
+
+def _present_overrides(values: dict[str, Any]) -> dict[str, Any]:
+    """Return only values supplied by the command line."""
+
+    return {key: value for key, value in values.items() if value is not None}
+
+
+def _parse_target_modules(value: str | None) -> tuple[str, ...] | None:
+    """Parse comma-separated LoRA target modules."""
+
+    if value is None:
+        return None
+    modules = tuple(module.strip() for module in value.split(",") if module.strip())
+    if not modules:
+        raise ValueError("--target-modules must include at least one module name")
+    return modules
+
+
+def _validate_runtime_config(config: AESFedLoRAConfig) -> None:
+    """Validate command-line overrides that bypass YAML loader validation."""
+
+    if config.seed < 0:
+        raise ValueError("--seed cannot be negative")
+    positive_ints = {
+        "--num-labels": config.model.num_labels,
+        "--max-sequence-length": config.model.max_sequence_length,
+        "--batch-size": config.training.batch_size,
+        "--local-epochs": config.training.local_epochs,
+        "--early-stopping-patience": config.training.early_stopping_patience,
+        "--gradient-accumulation-steps": config.training.gradient_accumulation_steps,
+        "--validation-sample-size": config.training.validation_sample_size,
+        "--num-clients": config.federated.num_clients,
+        "--buffer-size": config.federated.buffer_size,
+        "--global-rounds": config.federated.global_rounds,
+        "--lora-rank": config.lora.lora_rank,
+        "--lora-alpha": config.lora.lora_alpha,
+    }
+    for name, value in positive_ints.items():
+        if value <= 0:
+            raise ValueError(f"{name} must be greater than zero")
+    positive_numbers = {
+        "--learning-rate": config.training.learning_rate,
+        "--max-grad-norm": config.training.max_grad_norm,
+        "--cpu-power-watts": config.training.cpu_power_watts,
+    }
+    for name, value in positive_numbers.items():
+        if value <= 0:
+            raise ValueError(f"{name} must be greater than zero")
+    fractions = {
+        "--dataset-fraction": config.training.dataset_fraction,
+        "--client-fraction": config.federated.client_fraction,
+        "--server-learning-rate": config.federated.server_learning_rate,
+    }
+    for name, value in fractions.items():
+        if value <= 0 or value > 1:
+            raise ValueError(f"{name} must be in the interval (0, 1]")
+    if config.training.warmup_ratio < 0 or config.training.warmup_ratio > 1:
+        raise ValueError("--warmup-ratio must be in the interval [0, 1]")
+    if config.training.weight_decay < 0:
+        raise ValueError("--weight-decay cannot be negative")
+    if config.training.early_stopping_epsilon < 0:
+        raise ValueError("--early-stopping-epsilon cannot be negative")
+    if config.training.dataloader_num_workers < 0:
+        raise ValueError("--dataloader-num-workers cannot be negative")
+    if config.lora.lora_dropout < 0 or config.lora.lora_dropout >= 1:
+        raise ValueError("--lora-dropout must be in the interval [0, 1)")
+    if config.federated.buffer_size > config.federated.num_clients:
+        raise ValueError("--buffer-size cannot exceed --num-clients")
+    if not config.lora.target_modules:
+        raise ValueError("--target-modules must include at least one module name")
+
+
 def _parse_args() -> argparse.Namespace:
     """Parse command-line arguments."""
 
@@ -879,6 +1432,152 @@ def _parse_args() -> argparse.Namespace:
         type=int,
         default=None,
         help="Optional cap for training rounds, useful for CPU smoke runs.",
+    )
+    project = parser.add_argument_group("project")
+    project.add_argument("--project-name", default=None, help="Override project name.")
+    project.add_argument("--project-description", default=None, help="Override project description.")
+    project.add_argument("--seed", type=int, default=None, help="Override random seed.")
+
+    model = parser.add_argument_group("model and dataset")
+    model.add_argument("--model-name", default=None, help="Hugging Face model id or local model path.")
+    model.add_argument("--model-type", default=None, help="Model family, e.g. distilbert.")
+    model.add_argument("--dataset-name", default=None, help="Dataset name, e.g. imdb, ag_news, emotion.")
+    model.add_argument("--num-labels", type=int, default=None, help="Number of classification labels.")
+    model.add_argument("--max-sequence-length", type=int, default=None, help="Tokenizer max sequence length.")
+
+    lora = parser.add_argument_group("lora")
+    lora.add_argument("--lora-rank", type=int, default=None, help="LoRA adapter rank r.")
+    lora.add_argument("--lora-alpha", type=int, default=None, help="LoRA alpha scaling value.")
+    lora.add_argument("--lora-dropout", type=float, default=None, help="LoRA dropout probability.")
+    lora.add_argument(
+        "--target-modules",
+        default=None,
+        help="Comma-separated LoRA target modules, e.g. q_lin,v_lin.",
+    )
+
+    federated = parser.add_argument_group("federated learning")
+    federated.add_argument("--num-clients", type=int, default=None, help="Number of federated clients N.")
+    federated.add_argument("--buffer-size", type=int, default=None, help="Asynchronous aggregation buffer K.")
+    federated.add_argument("--global-rounds", type=int, default=None, help="Number of communication rounds.")
+    federated.add_argument("--client-fraction", type=float, default=None, help="Fraction of clients eligible per round.")
+    federated.add_argument("--partition-alpha", type=float, default=None, help="Dirichlet partition alpha.")
+    federated.add_argument(
+        "--staleness-weighting",
+        type=_str_to_bool,
+        default=None,
+        help="Enable staleness-aware weighting: true or false.",
+    )
+    federated.add_argument(
+        "--allow-stale-updates",
+        type=_str_to_bool,
+        default=None,
+        help="Queue delayed stale updates into later rounds: true or false.",
+    )
+    federated.add_argument(
+        "--server-learning-rate",
+        type=float,
+        default=None,
+        help="Server scale applied to aggregated LoRA deltas.",
+    )
+    federated.add_argument(
+        "--aggregation-mode",
+        choices=("MODE_A", "MODE_B", "MODE_C", "FEDAVG", "FEDASYNC", "AES_FEDLORA"),
+        default="MODE_C",
+        help="Aggregation weighting mode. MODE_C is AES-FedLoRA.",
+    )
+    federated.add_argument(
+        "--aggregation-reduction",
+        choices=("coordinate_median", "weighted_mean"),
+        default="coordinate_median",
+        help="Tensor reduction; the paper's AES-FedLoRA method uses coordinate_median.",
+    )
+
+    training = parser.add_argument_group("training")
+    training.add_argument("--learning-rate", type=float, default=None, help="Local optimizer learning rate.")
+    training.add_argument("--batch-size", type=int, default=None, help="Local batch size.")
+    training.add_argument("--local-epochs", type=int, default=None, help="Maximum local epochs per client.")
+    training.add_argument("--weight-decay", type=float, default=None, help="Optimizer weight decay.")
+    training.add_argument("--warmup-ratio", type=float, default=None, help="Scheduler warmup ratio.")
+    training.add_argument(
+        "--early-stopping-epsilon",
+        type=float,
+        default=None,
+        help="Minimum validation-loss improvement epsilon.",
+    )
+    training.add_argument(
+        "--early-stopping-patience",
+        type=int,
+        default=None,
+        help="Early-stopping patience in local epochs.",
+    )
+    training.add_argument(
+        "--gradient-accumulation-steps",
+        type=int,
+        default=None,
+        help="Gradient accumulation steps.",
+    )
+    training.add_argument("--max-grad-norm", type=float, default=None, help="Gradient clipping norm.")
+    training.add_argument("--dataset-fraction", type=float, default=None, help="Dataset fraction for CPU runs.")
+    training.add_argument(
+        "--dynamic-batch-size",
+        type=_str_to_bool,
+        default=None,
+        help="Enable dynamic CPU batch sizing: true or false.",
+    )
+    training.add_argument(
+        "--dataloader-num-workers",
+        type=int,
+        default=None,
+        help="PyTorch DataLoader worker count.",
+    )
+    training.add_argument("--cpu-power-watts", type=float, default=None, help="CPU power estimate in watts.")
+    training.add_argument(
+        "--mixed-precision",
+        type=_str_to_bool,
+        default=None,
+        help="Enable mixed precision where supported: true or false.",
+    )
+    training.add_argument(
+        "--validation-sample-size",
+        type=int,
+        default=None,
+        help="Maximum validation rows evaluated per round.",
+    )
+
+    reconstruction = parser.add_argument_group("svd reconstruction and sustainability")
+    reconstruction.add_argument(
+        "--reconstruction-mode",
+        choices=("MODE_A", "MODE_B", "MODE_C", "NO_SVD", "FIXED_RANK_SVD", "ADAPTIVE_RANK_SVD"),
+        default="MODE_B",
+        help="Post-aggregation SVD mode. MODE_B is fixed-rank SVD.",
+    )
+    reconstruction.add_argument(
+        "--adaptive-rank-svd",
+        action="store_true",
+        help="Use adaptive rank selection inside SVD reconstruction.",
+    )
+    reconstruction.add_argument(
+        "--svd-energy-threshold",
+        type=float,
+        default=0.95,
+        help="Energy threshold for adaptive SVD rank selection.",
+    )
+    reconstruction.add_argument(
+        "--carbon-intensity",
+        type=float,
+        default=0.45,
+        help="Carbon intensity in kgCO2/kWh.",
+    )
+    reconstruction.add_argument(
+        "--enable-codecarbon",
+        type=_str_to_bool,
+        default=True,
+        help="Use CodeCarbon for measured energy/emissions tracking when installed: true or false.",
+    )
+    reconstruction.add_argument(
+        "--codecarbon-project-name",
+        default="AES-FedLoRA",
+        help="Project name written into CodeCarbon emissions files.",
     )
     return parser.parse_args()
 

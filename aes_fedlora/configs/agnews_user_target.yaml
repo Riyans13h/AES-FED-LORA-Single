@@ -1,8 +1,9 @@
 # User target profile for AG News AES-FedLoRA training.
 #
 # Objective:
-# - Real accuracy target: 88-89% if reached by actual training.
-# - Balanced speed/accuracy/energy on CPU.
+# - Non-IID AG News federated run.
+# - 5 simulated clients with K=3 aggregation.
+# - LoRA rank 4 for reduced communication, energy, and computation.
 # - No stale update reuse, so every aggregated update comes from the current
 #   server version.
 # - Adaptive early stopping remains enabled through patience/epsilon settings.
@@ -18,7 +19,7 @@ model:
   max_sequence_length: 96
 
 lora:
-  lora_rank: 8
+  lora_rank: 4
   lora_alpha: 16
   lora_dropout: 0.05
   target_modules:
@@ -26,21 +27,22 @@ lora:
     - v_lin
 
 federated:
-  num_clients: 7
-  buffer_size: 5
+  num_clients: 5
+  buffer_size: 3
   global_rounds: 20
   client_fraction: 1.0
   staleness_weighting: false
   allow_stale_updates: false
-  partition_alpha: 10.0
+  partition_alpha: 0.5
+  server_learning_rate: 0.2
 
 training:
   learning_rate: 0.00005
   batch_size: 32
-  local_epochs: 4
+  local_epochs: 2
   weight_decay: 0.01
   warmup_ratio: 0.06
-  early_stopping_epsilon: 0.01
+  early_stopping_epsilon: 0.001
   early_stopping_patience: 1
   gradient_accumulation_steps: 1
   max_grad_norm: 1.0
