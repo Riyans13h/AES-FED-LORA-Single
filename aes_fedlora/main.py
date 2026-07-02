@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 import argparse
 import copy
+import json
 import logging
 import random
 import signal
@@ -528,191 +529,15 @@ def run_simulation(
     output_root: Path = Path("aes_fedlora"),
     runtime_options: RuntimeOptions | None = None,
 ) -> dict[str, Any]:
-    """Run a fast local AES-FedLoRA simulation through implemented modules."""
+    """Run AES-FedLoRA training on real datasets rather than synthetic placeholders."""
 
     runtime_options = runtime_options or RuntimeOptions()
-    results_dir = output_root / "results"
-    checkpoints_dir = output_root / "checkpoints"
-    logs_dir = output_root / "logs"
-    results_dir.mkdir(parents=True, exist_ok=True)
-    checkpoints_dir.mkdir(parents=True, exist_ok=True)
-    logs_dir.mkdir(parents=True, exist_ok=True)
-    _save_run_configuration(config, runtime_options, results_dir, mode="simulation")
-    codecarbon_tracker = CodeCarbonTracker(
-        output_dir=results_dir / "codecarbon",
-        project_name=runtime_options.codecarbon_project_name,
-        output_file="simulation_emissions.csv",
-        enabled=runtime_options.enable_codecarbon,
-    )
-    codecarbon_tracker.start()
-
-    rank = config.lora.lora_rank
-    model_dim = max(rank * 2, 16)
-    global_state = _create_global_lora_state(rank=rank, model_dim=model_dim)
-
-    server = AESFedServer(global_model=global_state, config=config)
-    server.initialize()
-    server.increment_round()
-
-    updates = _create_synthetic_client_updates(
-        num_updates=config.federated.buffer_size,
-        rank=rank,
-        model_dim=model_dim,
-        current_version=server.global_version,
-    )
-    for update in updates:
-        server.receive_update(update)
-
-    server.logger.log_round(
-        round_number=server.round_number,
-        active_clients=[update.client_id for update in updates],
-        received_updates=updates,
-        version=server.global_version,
-        buffer_size=server.update_buffer.size() if server.update_buffer else 0,
-    )
-    server.record_round_metrics(
-        active_clients=[update.client_id for update in updates],
-        output_path=results_dir / "server_metrics.csv",
-    )
-
-    aggregator = AsyncAggregator(
-        current_version=server.global_version,
-        buffer_size=config.federated.buffer_size,
-        mode=runtime_options.aggregation_mode,
-        reduction=runtime_options.aggregation_reduction,
-        round_number=server.round_number,
-    )
-    aggregated = aggregator.aggregate(server.update_buffer.get_updates() if server.update_buffer else [])
-    aggregator.save_statistics(results_dir / "aggregation_stats.json")
-    aggregator.save_plots(results_dir / "aggregation")
-
-    restored = restore_global_adapters(
-        aggregated_update=aggregated,
-        rank=rank,
-        mode=runtime_options.reconstruction_mode,
-        adaptive_rank=runtime_options.adaptive_rank_svd,
-        energy_threshold=runtime_options.svd_energy_threshold,
-    )
-    ReconstructionStatistics.save_many(restored.statistics, results_dir / "reconstruction_stats.json")
-    ReconstructionStatistics.save_plots(restored.statistics, results_dir / "reconstruction")
-
-    checkpoint_manager = CheckpointManager(checkpoint_dir=checkpoints_dir, best_metric="accuracy")
-    checkpoint_path = checkpoint_manager.save_checkpoint(
-        global_model={**restored.A_restored, **restored.B_restored},
-        global_version=server.global_version,
-        round_number=server.round_number,
-        optimizer_state=None,
-        metrics={
-            "loss": 0.35,
-            "accuracy": 0.88,
-            "f1": 0.86,
-            "energy_retained": restored.energy_retained,
-            "reconstruction_error": restored.error,
-        },
+    return run_training(
         config=config,
+        output_root=output_root,
+        max_rounds=config.federated.global_rounds,
+        runtime_options=runtime_options,
     )
-
-    tracker = ExperimentTracker(output_dir=results_dir / "experiments")
-    experiment_id = tracker.start_experiment(
-        config=config,
-        experiment_id="experiment_001",
-        aggregation_mode=runtime_options.aggregation_mode,
-        svd_mode=runtime_options.reconstruction_mode,
-        random_seeds={"python": config.seed, "numpy": config.seed, "torch": config.seed},
-    )
-    tracker.log_round(
-        server.round_number,
-        {
-            "loss": 0.35,
-            "accuracy": 0.88,
-            "precision": 0.87,
-            "recall": 0.86,
-            "f1": 0.86,
-            "communication": float(2 * model_dim * rank * 4 * len(updates)),
-            "energy": 0.012,
-            "staleness": aggregated.average_staleness,
-            "training_time": sum(update.training_time for update in updates),
-        },
-    )
-    experiment_path = tracker.end_experiment({"method": "AES-FedLoRA", "checkpoint": str(checkpoint_path)})
-
-    registry = ModelRegistry(registry_path=results_dir / "model_registry.json")
-    registry.register_model(
-        model_id="aes_fedlora_simulation_best",
-        path=checkpoints_dir / "best_model.pt",
-        experiment_id=experiment_id,
-        metrics={"accuracy": 0.88, "f1": 0.86, "loss": 0.35},
-        tags=["simulation", "best"],
-    )
-
-    codecarbon_measurement = codecarbon_tracker.stop(scope="simulation_run")
-    save_codecarbon_measurements(
-        [codecarbon_measurement],
-        results_dir / "codecarbon_measurements.csv",
-    )
-
-    sustainability = SustainabilityAnalyzer(
-        carbon_intensity=runtime_options.carbon_intensity,
-        server_energy=0.001,
-    )
-    sustainability_result = sustainability.compute(
-        client_records=[
-            {"epochs": update.epochs, "training_time": update.training_time, "power": 0.05}
-            for update in updates
-        ],
-        rounds=server.round_number,
-        lora_rank=rank,
-        model_dimension=model_dim,
-        codecarbon_measurement=codecarbon_measurement,
-    )
-    sustainability.save(sustainability_result, results_dir / "sustainability_results.csv")
-    feasibility_path = _write_cpu_feasibility_report(
-        config=config,
-        output_path=results_dir / "cpu_feasibility_report.md",
-        model_dim=model_dim,
-        sustainability_result=sustainability_result,
-    )
-
-    benchmark_runner = BenchmarkRunner(output_dir=results_dir)
-    benchmark_frame = benchmark_runner.run(_simulation_benchmark_metrics)
-    benchmark_runner.save(benchmark_frame, "benchmark_results.csv")
-    benchmark_runner.save_json(benchmark_frame, "benchmark_results.json")
-
-    ablation_runner = AblationRunner(output_dir=results_dir)
-    ablation_frame = ablation_runner.run(_simulation_ablation_metrics)
-    ablation_runner.save(ablation_frame, "ablation_results.csv")
-
-    plot_paths = save_comparison_plots(
-        benchmark_frame=benchmark_frame,
-        ablation_frame=ablation_frame,
-        output_dir=results_dir / "plots",
-    )
-    plot_paths.extend(tracker.generate_plots(results_dir / "plots"))
-    plot_paths.extend(_collect_all_result_figures(results_dir))
-
-    report_outputs = ReportGenerator(output_dir=results_dir / "final_report").generate(
-        benchmark_results=benchmark_frame,
-        ablation_results=ablation_frame,
-        sustainability_results=pd.DataFrame([asdict(sustainability_result)]),
-        plot_paths=plot_paths,
-    )
-
-    state_path = server.get_server_state([update.client_id for update in updates]).save(
-        logs_dir / "server_state.json"
-    )
-
-    return {
-        "round_number": server.round_number,
-        "global_version": server.global_version,
-        "updates_received": len(updates),
-        "buffer_full": server.update_buffer.is_full() if server.update_buffer else False,
-        "ready_for_aggregation": server.ready_for_aggregation(),
-        "checkpoint": str(checkpoint_path),
-        "experiment": str(experiment_path),
-        "server_state": str(state_path),
-        "cpu_feasibility_report": str(feasibility_path),
-        "final_report": str(report_outputs["markdown"]),
-    }
 
 
 def _create_global_lora_state(rank: int, model_dim: int) -> LoRAState:
