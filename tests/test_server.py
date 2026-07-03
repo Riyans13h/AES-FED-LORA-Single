@@ -46,7 +46,6 @@ def _config(buffer_size: int = 5, num_clients: int = 10) -> AESFedLoRAConfig:
             buffer_size=buffer_size,
             global_rounds=2,
             client_fraction=0.5,
-            staleness_weighting=True,
         ),
         lora=LoRAConfig(8, 16, 0.05, ("q_lin", "v_lin")),
         logging=LoggingConfig("INFO", Path("logs"), "metrics.jsonl", True, True),

@@ -56,23 +56,21 @@ class WeightCalculator:
         if self.async_constant <= 0:
             raise ValueError("async_constant must be greater than zero")
 
-    def compute_weight(self, epochs: int, staleness: int) -> float:
+    def compute_weight(self, epochs: int) -> float:
         """Compute one raw aggregation weight.
 
-        MODE_A/FedAvg and MODE_B/FedAsync produce constant raw weights. MODE_C
-        uses the AES-FedLoRA rule ``epochs / (1 + staleness)``.
+        MODE_A/FedAvg and MODE_B/FedAsync produce constant raw weights.
+        MODE_C/AES_FEDLORA uses epochs-based weighting.
         """
 
         if epochs <= 0:
             raise ValueError("epochs must be greater than zero")
-        if staleness < 0:
-            raise ValueError("staleness cannot be negative")
 
         if self.mode == WeightingMode.FEDAVG:
             return 1.0
         if self.mode == WeightingMode.FEDASYNC:
             return float(self.async_constant)
-        return float(epochs / (1 + staleness))
+        return float(epochs)
 
     def normalize_weights(self, weights: list[float]) -> list[float]:
         """Normalize weights so they sum to one."""

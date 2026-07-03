@@ -29,6 +29,7 @@ class ClientUpdate:
     val_loss: float | None
     accuracy: float | None
     training_time: float
+    estimated_energy_kwh: float | None = None
     timestamp: float = field(default_factory=time)
 
     def to_payload(self, tensor_format: str = "list") -> dict[str, Any]:
@@ -43,6 +44,7 @@ class ClientUpdate:
                 "val_loss": self.val_loss,
                 "accuracy": self.accuracy,
                 "training_time": self.training_time,
+                "estimated_energy_kwh": self.estimated_energy_kwh,
                 "timestamp": self.timestamp,
             },
             "delta_A": self._format_tensors(self.A_delta, tensor_format),
@@ -134,6 +136,7 @@ class UpdateGenerator:
             val_loss=_optional_float(metrics.get("validation_loss", metrics.get("val_loss"))),
             accuracy=_optional_float(metrics.get("accuracy")),
             training_time=float(metrics.get("training_time", 0.0)),
+            estimated_energy_kwh=_optional_float(metrics.get("estimated_energy_kwh")),
         )
 
 

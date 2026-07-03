@@ -31,7 +31,6 @@ federated:
   buffer_size: 3
   global_rounds: 20
   client_fraction: 1.0
-  staleness_weighting: false
   allow_stale_updates: false
   partition_alpha: 0.5
   server_learning_rate: 0.2

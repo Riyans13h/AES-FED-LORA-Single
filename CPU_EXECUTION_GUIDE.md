@@ -32,9 +32,8 @@ python -m aes_fedlora.main \
   --global-rounds 20 \
   --client-fraction 1.0 \
   --partition-alpha 0.5 \
-  --allow-stale-updates true \
-  --staleness-weighting true \
   --aggregation-mode MODE_C \
+  --aggregation-reduction coordinate_median \
   --lora-rank 8 \
   --lora-alpha 16 \
   --lora-dropout 0.05 \

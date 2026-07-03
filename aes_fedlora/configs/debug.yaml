@@ -8,7 +8,7 @@ federated:
   buffer_size: 2
   global_rounds: 2
   client_fraction: 1.0
-  staleness_weighting: true
+
 
 training:
   local_epochs: 1

@@ -112,11 +112,8 @@ class FederatedConfig:
     buffer_size: int
     global_rounds: int
     client_fraction: float
-    staleness_weighting: bool
     partition_alpha: float = 0.5
-    allow_stale_updates: bool = True
     server_learning_rate: float = 0.2
-
 
 @dataclass(frozen=True)
 class LoRAConfig:
@@ -197,7 +194,6 @@ class ConfigLoader:
             "buffer_size",
             "global_rounds",
             "client_fraction",
-            "staleness_weighting",
         ),
         "logging": ("level", "log_dir", "metrics_file", "enable_console", "enable_file"),
         "model": (
@@ -392,9 +388,7 @@ class ConfigLoader:
                 buffer_size=int(federated["buffer_size"]),
                 global_rounds=int(federated["global_rounds"]),
                 client_fraction=float(federated["client_fraction"]),
-                staleness_weighting=bool(federated["staleness_weighting"]),
                 partition_alpha=float(federated.get("partition_alpha", 0.5)),
-                allow_stale_updates=bool(federated.get("allow_stale_updates", True)),
                 server_learning_rate=float(federated.get("server_learning_rate", 0.2)),
             ),
             lora=LoRAConfig(

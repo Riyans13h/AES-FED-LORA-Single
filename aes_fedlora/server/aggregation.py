@@ -19,7 +19,6 @@ import numpy as np
 import torch
 
 from aes_fedlora.clients.updater import ClientUpdate, LoRAState
-from aes_fedlora.server.staleness import StalenessCalculator
 from aes_fedlora.server.weighting import WeightCalculator, WeightingMode
 
 
@@ -34,7 +33,6 @@ class AggregatedUpdate:
         aggregated_A: Aggregated LoRA A delta tensors.
         aggregated_B: Aggregated LoRA B delta tensors.
         weights: Normalized aggregation weights keyed by client id.
-        average_staleness: Mean raw staleness across included updates.
         num_clients: Number of client updates included in aggregation.
         round_number: Federated round number associated with this aggregate.
     """
@@ -42,7 +40,6 @@ class AggregatedUpdate:
     aggregated_A: LoRAState
     aggregated_B: LoRAState
     weights: dict[int, float]
-    average_staleness: float
     num_clients: int
     round_number: int
 
@@ -56,7 +53,6 @@ class AggregationStatistics:
     min_staleness: int
     weight_distribution: dict[int, float]
     epoch_distribution: dict[int, int]
-    staleness_distribution: dict[int, int]
     mode: str
     reduction: str
     round_number: int
@@ -108,7 +104,6 @@ class AsyncAggregator:
         if normalized_reduction not in aliases:
             raise ValueError("reduction must be coordinate_median or weighted_mean")
         self.reduction = aliases[normalized_reduction]
-        self.staleness_calculator = StalenessCalculator()
         self.weight_calculator = WeightCalculator(mode=self.mode)
         self.last_statistics: AggregationStatistics | None = None
 
@@ -122,16 +117,17 @@ class AsyncAggregator:
             Aggregated LoRA A and B deltas plus normalized weights.
         """
 
-        selected_updates = list(updates[: self.buffer_size])
-        self.validate_updates(selected_updates)
+        selected_updates: list[ClientUpdate] = updates[: self.buffer_size]
+        if len(selected_updates) < self.buffer_size:
+            raise ValueError(
+                f"Not enough client updates for aggregation; "
+                f"found {len(selected_updates)} of required {self.buffer_size}"
+            )
 
-        staleness_values = [
-            self.staleness_calculator.compute_staleness(self.current_version, update.version)
-            for update in selected_updates
-        ]
+        self.validate_updates(selected_updates)
         raw_weights = [
-            self.weight_calculator.compute_weight(update.epochs, staleness)
-            for update, staleness in zip(selected_updates, staleness_values)
+            self.weight_calculator.compute_weight(update.epochs)
+            for update in selected_updates
         ]
         normalized_weights = self.weight_calculator.normalize_weights(raw_weights)
         client_weights = {
@@ -149,26 +145,21 @@ class AsyncAggregator:
             aggregated_B = self.weighted_average(
                 [update.B_delta for update in selected_updates], normalized_weights
             )
-        average_staleness = self.staleness_calculator.compute_average_staleness(staleness_values)
         self.last_statistics = self._build_statistics(
             selected_updates,
-            staleness_values,
             client_weights,
-            average_staleness,
         )
 
         LOGGER.info(
-            "Aggregated %d updates in %s mode using %s with average staleness %.4f",
+            "Aggregated %d updates in %s mode using %s",
             len(selected_updates),
             self.mode.value,
             self.reduction,
-            average_staleness,
         )
         return AggregatedUpdate(
             aggregated_A=aggregated_A,
             aggregated_B=aggregated_B,
             weights=client_weights,
-            average_staleness=average_staleness,
             num_clients=len(selected_updates),
             round_number=self.round_number,
         )
@@ -277,19 +268,7 @@ class AsyncAggregator:
         client_ids = list(stats.weight_distribution.keys())
         weights = list(stats.weight_distribution.values())
         epochs = [stats.epoch_distribution[client_id] for client_id in client_ids]
-        staleness = [stats.staleness_distribution[client_id] for client_id in client_ids]
         saved: list[Path] = []
-
-        staleness_path = output_path / "staleness_histogram.png"
-        figure, axis = plt.subplots(figsize=(8, 4))
-        axis.hist(staleness, bins=max(1, len(set(staleness))), color="#2563EB")
-        axis.set_title("Staleness Histogram")
-        axis.set_xlabel("Staleness")
-        axis.set_ylabel("Count")
-        figure.tight_layout()
-        figure.savefig(staleness_path)
-        plt.close(figure)
-        saved.append(staleness_path)
 
         weight_path = output_path / "weight_distribution.png"
         figure, axis = plt.subplots(figsize=(8, 4))
@@ -313,40 +292,22 @@ class AsyncAggregator:
         plt.close(figure)
         saved.append(epoch_path)
 
-        scatter_path = output_path / "weight_vs_staleness.png"
-        figure, axis = plt.subplots(figsize=(8, 4))
-        axis.scatter(staleness, weights, color="#DC2626")
-        axis.set_title("Weight vs Staleness")
-        axis.set_xlabel("Staleness")
-        axis.set_ylabel("Normalized Weight")
-        figure.tight_layout()
-        figure.savefig(scatter_path)
-        plt.close(figure)
-        saved.append(scatter_path)
-
         LOGGER.info("Saved aggregation plots to %s", output_path)
         return saved
 
     def _build_statistics(
         self,
         updates: list[ClientUpdate],
-        staleness_values: list[int],
         client_weights: dict[int, float],
-        average_staleness: float,
     ) -> AggregationStatistics:
         """Create statistics for the most recent aggregation."""
 
-        staleness_by_client = {
-            update.client_id: int(staleness)
-            for update, staleness in zip(updates, staleness_values)
-        }
         return AggregationStatistics(
-            average_staleness=average_staleness,
-            max_staleness=max(staleness_values),
-            min_staleness=min(staleness_values),
+            average_staleness=0.0,
+            max_staleness=0,
+            min_staleness=0,
             weight_distribution=client_weights,
             epoch_distribution={update.client_id: int(update.epochs) for update in updates},
-            staleness_distribution=staleness_by_client,
             mode=self.mode.value,
             reduction=self.reduction,
             round_number=self.round_number,

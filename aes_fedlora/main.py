@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 import argparse
 import copy
@@ -229,7 +230,11 @@ def run_training(
                 reduction=runtime_options.aggregation_reduction,
                 round_number=server.round_number,
             )
+            aggregation_start = perf_counter()
             aggregated = aggregator.aggregate(server.update_buffer.get_updates())
+            aggregation_end = perf_counter()
+            aggregation_time = aggregation_end - aggregation_start
+            aggregation_energy_watt_seconds = aggregation_time * config.training.cpu_power_watts
             aggregator.save_statistics(results_dir / "aggregation_stats.json")
             aggregator.save_plots(results_dir / "aggregation")
             restored = restore_global_adapters(
@@ -290,15 +295,23 @@ def run_training(
             eval_metrics = evaluator.evaluate(validation_dataset, batch_size=config.training.batch_size)
             stale_count = sum(update.version < server.global_version - 1 for update in round_updates)
             round_training_time = sum(update.training_time for update in round_updates)
-            round_energy_watt_seconds = round_training_time * config.training.cpu_power_watts
-            round_energy_kwh = round_energy_watt_seconds / 3_600_000.0
-            round_carbon_kg = round_energy_kwh * runtime_options.carbon_intensity
+            round_training_energy_kwh = sum(
+                update.estimated_energy_kwh
+                if update.estimated_energy_kwh is not None
+                else update.training_time * config.training.cpu_power_watts / 3_600_000.0
+                for update in round_updates
+            )
+            round_training_energy_watt_seconds = round_training_energy_kwh * 3_600_000.0
+            round_total_energy_watt_seconds = round_training_energy_watt_seconds + aggregation_energy_watt_seconds
+            round_total_energy_kwh = round_total_energy_watt_seconds / 3_600_000.0
+            round_total_carbon_kg = round_total_energy_kwh * runtime_options.carbon_intensity
             round_communication_bytes = float(_estimate_lora_bytes(config, global_model) * len(round_updates))
             all_client_records.extend(
                 {
                     "epochs": update.epochs,
                     "training_time": update.training_time,
                     "power": config.training.cpu_power_watts,
+                    "estimated_energy_kwh": update.estimated_energy_kwh,
                 }
                 for update in round_updates
             )
@@ -310,9 +323,9 @@ def run_training(
                 "f1": eval_metrics.get("f1") or 0.0,
                 "communication": round_communication_bytes,
                 "communication_mb": round_communication_bytes / (1024 * 1024),
-                "energy": round_energy_watt_seconds,
-                "estimated_energy_kwh": round_energy_kwh,
-                "carbon_emission": round_carbon_kg,
+                "energy": round_total_energy_watt_seconds,
+                "estimated_energy_kwh": round_total_energy_kwh,
+                "carbon_emission": round_total_carbon_kg,
                 "staleness": aggregated.average_staleness,
                 "training_time": round_training_time,
                 "stale_updates": stale_count,
@@ -1123,9 +1136,7 @@ def _apply_cli_config_overrides(
             "buffer_size": args.buffer_size,
             "global_rounds": args.global_rounds,
             "client_fraction": args.client_fraction,
-            "staleness_weighting": args.staleness_weighting,
             "partition_alpha": args.partition_alpha,
-            "allow_stale_updates": args.allow_stale_updates,
             "server_learning_rate": args.server_learning_rate,
         }
     )
@@ -1286,18 +1297,6 @@ def _parse_args() -> argparse.Namespace:
     federated.add_argument("--global-rounds", type=int, default=None, help="Number of communication rounds.")
     federated.add_argument("--client-fraction", type=float, default=None, help="Fraction of clients eligible per round.")
     federated.add_argument("--partition-alpha", type=float, default=None, help="Dirichlet partition alpha.")
-    federated.add_argument(
-        "--staleness-weighting",
-        type=_str_to_bool,
-        default=None,
-        help="Enable staleness-aware weighting: true or false.",
-    )
-    federated.add_argument(
-        "--allow-stale-updates",
-        type=_str_to_bool,
-        default=None,
-        help="Queue delayed stale updates into later rounds: true or false.",
-    )
     federated.add_argument(
         "--server-learning-rate",
         type=float,
