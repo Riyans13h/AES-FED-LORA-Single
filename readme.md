@@ -1,15 +1,15 @@
-
-
 # AES-FedLoRA
 
-**Adaptive Early Stopping Federated Low-Rank Adaptation for Sustainable Large Language Models**
+**Adaptive Early Stopping Federated Low‑Rank Adaptation for Sustainable Large Language Models**
 
-[![Repo](https://img.shields.io/badge/GitHub-AES--FED--LORA--Single-blue?logo=github)](https://github.com/Riyans13h/AES-FED-LORA-Single)
-[![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Python](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
-[![CodeCarbon](https://img.shields.io/badge/CodeCarbon-integrated-brightgreen)](https://codecarbon.io/)
+[![Repo](https://img.shields.io/badge/GitHub-AES--FED--LORA--Single-blue?logo=github)](https://github.com/Riyans13h/AES-FED-LORA-Single)  
+[![License](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)  
+[![Python](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)  
+[![CodeCarbon](https://img.shields.io/badge/CodeCarbon-integrated-brightgreen)](https://codecarbon.io/)  
+[![Transformers](https://img.shields.io/badge/Transformers-4.20+-orange)](https://github.com/huggingface/transformers)  
+[![Paper](https://img.shields.io/badge/Paper-arXiv-red)](https://arxiv.org/abs/....) <!-- replace with actual link -->
 
-**AES-FedLoRA** is a federated fine‑tuning framework for large language models that combines **LoRA** (Low‑Rank Adaptation) with **adaptive early stopping**, **asynchronous first‑K median aggregation**, and **SVD‑based denoising** – while actively tracking energy consumption and carbon emissions via CodeCarbon.
+**AES‑FedLoRA** is a federated fine‑tuning framework for large language models that combines **LoRA** (Low‑Rank Adaptation) with **adaptive early stopping**, **asynchronous first‑K median aggregation**, and **SVD‑based denoising** – while actively tracking energy consumption and carbon emissions via CodeCarbon.
 
 This repository provides the complete implementation for the system described in our paper:
 
@@ -22,6 +22,10 @@ This repository provides the complete implementation for the system described in
 - [Overview](#overview)
 - [Key Features](#key-features)
 - [Architecture](#architecture)
+  - [System Overview](#system-overview)
+  - [Federated Training Sequence](#federated-training-sequence)
+  - [Adaptive Early Stopping Logic](#adaptive-early-stopping-logic)
+  - [Aggregation & Denoising Pipeline](#aggregation--denoising-pipeline)
 - [Installation](#installation)
 - [Quick Start](#quick-start)
 - [Configuration](#configuration)
@@ -32,6 +36,7 @@ This repository provides the complete implementation for the system described in
 - [Results](#results)
 - [Citation](#citation)
 - [License](#license)
+- [Contributing](#contributing)
 
 ---
 
@@ -39,12 +44,14 @@ This repository provides the complete implementation for the system described in
 
 Federated fine‑tuning of LLMs is resource‑intensive. Conventional approaches waste computation by forcing every client to run a fixed number of local epochs, and waste server time by waiting synchronously for all clients to respond. **AES‑FedLoRA** addresses both issues with four core innovations:
 
-1. **LoRA adaptation** – Only low‑rank adapter matrices are trained and transmitted; the backbone stays frozen.
+1. **LoRA adaptation** – Only low‑rank adapter matrices are trained and transmitted; the backbone stays frozen, reducing communication by >99%.
 2. **Adaptive early stopping** – Each client stops local training as soon as its validation loss stops improving, saving up to 40% of client computation.
 3. **Asynchronous first‑K median aggregation** – The server aggregates the first `K` eligible client updates using a **coordinate‑wise median**, which is robust to outliers and reduces waiting time.
 4. **SVD‑based denoising** – After aggregation, the combined update is decomposed and reconstructed with only the top‑`r` singular components, filtering client‑specific noise.
 
 All of this is wrapped with a **sustainability tracking layer** that measures per‑client and server energy (kWh) and CO₂ emissions in real time.
+
+The framework is evaluated on three NLP classification tasks (IMDB sentiment, AG News topic classification, Emotion recognition) across four transformer backbones (DistilBERT, TinyBERT, MiniLM, ALBERT), under both IID and Non‑IID client data distributions.
 
 ---
 
@@ -59,17 +66,20 @@ All of this is wrapped with a **sustainability tracking layer** that measures pe
 - ✅ **Energy & Carbon Tracking** – Integrated CodeCarbon measures consumption and converts to CO₂ using a carbon intensity factor.
 - ✅ **Streamlit Dashboard** – Visualise accuracy, loss, energy, carbon, and aggregation statistics in real time.
 - ✅ **Modular Design** – Easily swap datasets, backbones, and aggregation strategies.
+- ✅ **Comprehensive Checkpointing** – Save model state, metrics, and energy data every round.
 
 ---
 
 ## Architecture
 
-### 1. High-Level System Architecture
+The system consists of a central server coordinating `N` clients. The following diagrams illustrate the key workflows.
 
-The following diagram illustrates the main components of AES-FedLoRA, showing how the server coordinates with multiple clients and the dashboard.
+> **Note:** Diagrams use [Mermaid](https://mermaid.js.org/) syntax. They render automatically on GitHub, GitLab, and many Markdown editors. If you're viewing this file locally, you may need a Mermaid plugin.
+
+### System Overview
 
 ```mermaid
-graph TD
+flowchart TD
     subgraph Dashboard[Streamlit Dashboard]
         D1[Real-time Metrics]
         D2[Energy & Carbon Plots]
@@ -103,9 +113,9 @@ graph TD
     S7 -->|Logs Energy| Dashboard
 ```
 
-### 2. Federated Training Sequence
+### Federated Training Sequence
 
-This sequence diagram details the interaction between the server and clients over multiple communication rounds, highlighting the asynchronous aggregation and early stopping logic.
+The sequence diagram shows the interaction between server and clients over multiple communication rounds, highlighting the asynchronous aggregation and early stopping logic.
 
 ```mermaid
 sequenceDiagram
@@ -147,38 +157,38 @@ sequenceDiagram
     end
 ```
 
-### 3. Adaptive Early Stopping Logic (Client-Side)
+### Adaptive Early Stopping Logic (Client-Side)
 
-This flowchart shows the decision process inside each client, which stops training locally to save energy once convergence is detected.
+The decision flow inside each client determines when to stop local training early to save energy.
 
 ```mermaid
-graph TD
+flowchart TD
     A[Start Local Round] --> B[Receive Global Adapters]
     B --> C[Set Epoch e = 1]
-    C --> D{Train for one Epoch}
-    D --> E[Evaluate Validation Loss L_e]
+    C --> D[Train for one Epoch]
+    D --> E[Evaluate Validation Loss Loss_e]
     E --> F{Is e > 1?}
     F -- No --> G[Increment e]
     G --> D
-    F -- Yes --> H[Compute ΔL = L_{e-1} - L_e]
-    H --> I{ΔL < ε?}
+    F -- Yes --> H[Compute dLoss = Loss_{e-1} - Loss_e]
+    H --> I{dLoss < Epsilon?}
     I -- No --> J[Reset Patience Counter]
     J --> K{Reached Max Epochs?}
     K -- No --> G
     K -- Yes --> L[Stop Training]
     I -- Yes --> M[Increment Patience Counter]
-    M --> N{Patience ≥ p?}
+    M --> N{Patience >= p?}
     N -- Yes --> L
     N -- No --> K
     L --> O[Send Updated Adapters to Server]
 ```
 
-### 4. Server-Side Aggregation & Denoising Pipeline
+### Aggregation & Denoising Pipeline
 
-The final diagram illustrates how the server processes incoming client updates—filtering, aggregating, and denoising them before updating the global model.
+The server-side processing of client updates—filtering, aggregating, and denoising—is illustrated below.
 
 ```mermaid
-graph LR
+flowchart LR
     subgraph Input[Client Updates]
         U1[Update 1]
         U2[Update 2]
@@ -192,14 +202,14 @@ graph LR
     end
 
     subgraph Aggregation[Median Aggregation]
-        M1[Coordinate-wise Median of ΔA]
-        M2[Coordinate-wise Median of ΔB]
+        M1[Coordinate-wise Median of Delta A]
+        M2[Coordinate-wise Median of Delta B]
     end
 
     subgraph Denoising[SVD Denoising]
-        D1[Reconstruct ΔW = ΔB · ΔA]
-        D2[Full SVD: U Σ V^T]
-        D3[Truncate to Top-r: U_r Σ_r V_r^T]
+        D1[Reconstruct dW = dB · dA]
+        D2[Full SVD: U Sigma V^T]
+        D3[Truncate to Top-r: U_r Sigma_r V_r^T]
         D4[Reconstruct Adapters: B_g, A_g]
     end
 
@@ -425,7 +435,7 @@ The paper reports comprehensive results over 50 rounds for all dataset–model c
 - **Staleness exclusion** reduces the impact of stragglers, improving round time by 20–30%.
 - **Sustainability tracking** shows that AES‑FedLoRA cuts total CO₂ emissions by up to 35% compared to baseline FedAvg.
 
-For full tables and ablation studies, please refer to the [paper](#citation).
+For full tables and ablation studies, please refer to the [paper](#citation) (link to be added upon publication).
 
 ---
 
