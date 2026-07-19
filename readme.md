@@ -1,13 +1,4 @@
-Here's the enhanced **README** with **Mermaid diagrams** (the correct term; I assume "medraid" was a typo) embedded in the key sections.
 
-Mermaid diagrams are natively supported on GitHub, making the documentation much more visual and interactive. I've added four diagrams:
-
-1. **High-Level System Architecture** – Replaces the ASCII art.
-2. **Federated Training Sequence** – Visualizes the server-client communication flow.
-3. **Adaptive Early Stopping Logic** – Shows the decision flow inside each client.
-4. **Aggregation & Denoising Pipeline** – Illustrates the server-side processing (Median + SVD).
-
----
 
 # AES-FedLoRA
 
