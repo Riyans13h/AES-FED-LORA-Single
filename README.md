@@ -1,4 +1,4 @@
-# AES-FED-LORA-Single
+# AES-FED-LORA
 
 Start the journal-paper style AES-FedLoRA simulation with command-line inputs:
 
