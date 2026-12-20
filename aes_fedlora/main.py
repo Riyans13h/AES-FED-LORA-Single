@@ -39,9 +39,11 @@ from aes_fedlora.evaluation.test import ModelEvaluator
 from aes_fedlora.models.lora_model import ModelFactory
 from aes_fedlora.evaluation.report_generator import ReportGenerator
 from aes_fedlora.evaluation.sustainability import (
+    SustainabilityAnalyzer,
+)
+from aes_fedlora.utils.codecarbon_tracker import (
     CodeCarbonMeasurement,
     CodeCarbonTracker,
-    SustainabilityAnalyzer,
     save_codecarbon_measurements,
 )
 from aes_fedlora.server.aggregation import AsyncAggregator
@@ -124,14 +126,9 @@ def run_training(
     for directory in (results_dir, checkpoints_dir, logs_dir):
         directory.mkdir(parents=True, exist_ok=True)
     _save_run_configuration(config, runtime_options, results_dir, mode="train")
-
-    codecarbon_tracker = CodeCarbonTracker(
-        output_dir=results_dir / "codecarbon",
-        project_name=runtime_options.codecarbon_project_name,
-        output_file="training_emissions.csv",
-        enabled=runtime_options.enable_codecarbon,
-    )
-    codecarbon_tracker.start()
+    codecarbon_dir = results_dir / "codecarbon"
+    codecarbon_dir.mkdir(parents=True, exist_ok=True)
+    codecarbon_measurements: list[CodeCarbonMeasurement] = []
 
     LOGGER.info("Loading DistilBERT LoRA global model")
     bundle = ModelFactory(config).create_model()
@@ -168,6 +165,7 @@ def run_training(
     all_client_records: list[dict[str, Any]] = []
     last_round_updates: list[ClientUpdate] = []
     interrupted = False
+    active_server_codecarbon_tracker: CodeCarbonTracker | None = None
     previous_sigint = signal.getsignal(signal.SIGINT)
     previous_sigterm = signal.getsignal(signal.SIGTERM)
     signal.signal(signal.SIGINT, _handle_training_stop)
@@ -204,7 +202,7 @@ def run_training(
             for client_id in active_client_ids:
                 if client_id in used_client_ids:
                     continue
-                update = _train_client_update(
+                update, client_measurement = _train_client_update(
                     client_id=client_id,
                     model=global_model,
                     version=server.global_version,
@@ -212,8 +210,13 @@ def run_training(
                     validation_dataset=validation_dataset,
                     tokenizer=tokenizer,
                     config=config,
+                    round_number=server.round_number,
+                    codecarbon_dir=codecarbon_dir,
+                    codecarbon_project_name=runtime_options.codecarbon_project_name,
+                    enable_codecarbon=runtime_options.enable_codecarbon,
                 )
                 round_updates.append(update)
+                codecarbon_measurements.append(client_measurement)
                 used_client_ids.add(client_id)
                 server.receive_update(update)
 
@@ -223,6 +226,14 @@ def run_training(
             if server.update_buffer is None or not server.update_buffer.get_updates():
                 raise RuntimeError("No client updates were collected")
 
+            server_codecarbon_tracker = CodeCarbonTracker(
+                output_dir=codecarbon_dir / "server",
+                project_name=f"{runtime_options.codecarbon_project_name}-server",
+                output_file=f"round_{server.round_number}_server_emissions.csv",
+                enabled=runtime_options.enable_codecarbon,
+            )
+            server_codecarbon_tracker.start()
+            active_server_codecarbon_tracker = server_codecarbon_tracker
             aggregator = AsyncAggregator(
                 current_version=server.global_version,
                 buffer_size=config.federated.buffer_size,
@@ -256,13 +267,18 @@ def run_training(
             server.increment_version()
             if server.update_buffer is not None:
                 server.clear_buffer()
+            server_codecarbon_measurement = server_codecarbon_tracker.stop(
+                scope=f"round_{server.round_number}_server"
+            )
+            codecarbon_measurements.append(server_codecarbon_measurement)
+            active_server_codecarbon_tracker = None
 
             if config.federated.allow_stale_updates:
                 delayed_client_ids = [
                     client_id for client_id in active_client_ids if client_id not in used_client_ids
                 ]
                 for client_id in delayed_client_ids:
-                    delayed_update = _train_client_update(
+                    delayed_update, delayed_measurement = _train_client_update(
                         client_id=client_id,
                         model=round_base_model,
                         version=round_base_version,
@@ -270,8 +286,13 @@ def run_training(
                         validation_dataset=validation_dataset,
                         tokenizer=tokenizer,
                         config=config,
+                        round_number=server.round_number,
+                        codecarbon_dir=codecarbon_dir,
+                        codecarbon_project_name=runtime_options.codecarbon_project_name,
+                        enable_codecarbon=runtime_options.enable_codecarbon,
                     )
                     delayed_updates.append(delayed_update)
+                    codecarbon_measurements.append(delayed_measurement)
                 if delayed_updates:
                     LOGGER.info(
                         "Stalled clients queued for next round: %s with base version %d; current server version is %d",
@@ -355,11 +376,34 @@ def run_training(
     finally:
         signal.signal(signal.SIGINT, previous_sigint)
         signal.signal(signal.SIGTERM, previous_sigterm)
+        if active_server_codecarbon_tracker is not None:
+            codecarbon_measurements.append(
+                active_server_codecarbon_tracker.stop(scope="server_interrupted")
+            )
 
-    codecarbon_measurement = codecarbon_tracker.stop(scope="training_run")
+    codecarbon_measurement = _aggregate_codecarbon_measurements(
+        codecarbon_measurements,
+        scope="training_run",
+    )
     save_codecarbon_measurements(
-        [codecarbon_measurement],
+        codecarbon_measurements + [codecarbon_measurement],
         results_dir / "codecarbon_measurements.csv",
+    )
+    save_codecarbon_measurements(
+        [
+            measurement
+            for measurement in codecarbon_measurements
+            if "_client_" in measurement.scope
+        ],
+        codecarbon_dir / "client_measurements.csv",
+    )
+    save_codecarbon_measurements(
+        [
+            measurement
+            for measurement in codecarbon_measurements
+            if "_server" in measurement.scope
+        ],
+        codecarbon_dir / "server_measurements.csv",
     )
 
     if not tracker.metrics_history:
@@ -515,10 +559,21 @@ def _train_client_update(
     validation_dataset: Any,
     tokenizer: Any,
     config: AESFedLoRAConfig,
-) -> ClientUpdate:
+    round_number: int,
+    codecarbon_dir: Path,
+    codecarbon_project_name: str,
+    enable_codecarbon: bool,
+) -> tuple[ClientUpdate, CodeCarbonMeasurement]:
     """Train one sequential CPU client and return its LoRA-only update."""
 
     local_model = copy.deepcopy(model).to("cpu")
+    client_codecarbon_tracker = CodeCarbonTracker(
+        output_dir=codecarbon_dir / "clients",
+        project_name=f"{codecarbon_project_name}-client-{client_id}",
+        output_file=f"round_{round_number}_client_{client_id}_emissions.csv",
+        enabled=enable_codecarbon,
+    )
+    client_codecarbon_tracker.start()
     try:
         client = FederatedClient(
             client_id=client_id,
@@ -532,9 +587,13 @@ def _train_client_update(
         )
         client.receive_global_model(model, version=version)
         client.train_local()
-        return client.generate_update()
+        update = client.generate_update()
     finally:
         del local_model
+        measurement = client_codecarbon_tracker.stop(
+            scope=f"round_{round_number}_client_{client_id}"
+        )
+    return update, measurement
 
 
 def run_simulation(
@@ -646,6 +705,39 @@ def _infer_lora_dimension(model: torch.nn.Module) -> int:
         if "lora_A" in name:
             return int(parameter.shape[-1])
     return 1
+
+
+def _aggregate_codecarbon_measurements(
+    measurements: list[CodeCarbonMeasurement],
+    scope: str,
+) -> CodeCarbonMeasurement:
+    """Combine separate client/server measurements into one training summary."""
+
+    tracked = [measurement for measurement in measurements if measurement.status == "tracked"]
+    energy_values = [
+        measurement.energy_kwh
+        for measurement in tracked
+        if measurement.energy_kwh is not None
+    ]
+    emissions_values = [
+        measurement.emissions_kg
+        for measurement in tracked
+        if measurement.emissions_kg is not None
+    ]
+    duration_values = [
+        measurement.duration_seconds
+        for measurement in tracked
+        if measurement.duration_seconds is not None
+    ]
+    return CodeCarbonMeasurement(
+        scope=scope,
+        energy_kwh=sum(energy_values) if energy_values else None,
+        emissions_kg=sum(emissions_values) if emissions_values else None,
+        duration_seconds=sum(duration_values) if duration_values else None,
+        output_file="aes_fedlora/results/codecarbon",
+        status="tracked" if tracked else "unavailable",
+        error=None if tracked else "No tracked CodeCarbon scopes were available",
+    )
 
 
 def _create_synthetic_client_updates(
