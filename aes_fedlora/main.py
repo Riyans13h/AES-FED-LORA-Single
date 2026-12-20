@@ -15,7 +15,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from time import perf_counter
-from typing import Any
+from typing import Any, Sequence
 import argparse
 import copy
 import json
@@ -34,6 +34,8 @@ from aes_fedlora.data.loader import DatasetLoader
 from aes_fedlora.data.partition import DirichletPartitioner, PartitionStatistics
 from aes_fedlora.data.preprocessing import Preprocessor
 from aes_fedlora.data.tokenizer import TextTokenizer
+from aes_fedlora.distributed.client import run_client
+from aes_fedlora.distributed.server import ServerOptions, serve
 from aes_fedlora.evaluation.benchmark import AblationRunner, BenchmarkRunner, save_comparison_plots
 from aes_fedlora.evaluation.test import ModelEvaluator
 from aes_fedlora.models.lora_model import ModelFactory
@@ -50,7 +52,11 @@ from aes_fedlora.server.aggregation import AsyncAggregator
 from aes_fedlora.server.checkpoint import CheckpointManager
 from aes_fedlora.server.experiment_tracker import ExperimentTracker
 from aes_fedlora.server.model_registry import ModelRegistry
-from aes_fedlora.server.reconstruction import ReconstructionStatistics, restore_global_adapters
+from aes_fedlora.server.reconstruction import (
+    ReconstructionStatistics,
+    apply_restored_delta_to_model,
+    restore_global_adapters,
+)
 from aes_fedlora.server.server import AESFedServer
 from aes_fedlora.utils.config_loader import AESFedLoRAConfig, ConfigLoader
 
@@ -86,6 +92,39 @@ def main() -> None:
     runtime_options = _runtime_options_from_args(args)
     _configure_logging(config)
     _set_seed(config.seed)
+
+    if args.mode == "server":
+        serve(
+            config,
+            ServerOptions(
+                bind_address=args.bind_address,
+                aggregation_mode=runtime_options.aggregation_mode,
+                aggregation_reduction=runtime_options.aggregation_reduction,
+                reconstruction_mode=runtime_options.reconstruction_mode,
+                adaptive_rank_svd=runtime_options.adaptive_rank_svd,
+                svd_energy_threshold=runtime_options.svd_energy_threshold,
+                tls_certificate=args.server_tls_certificate,
+                tls_private_key=args.server_tls_private_key,
+                client_ca_certificate=args.server_client_ca_certificate,
+            ),
+            max_workers=args.max_workers,
+        )
+        return
+    if args.mode == "client":
+        run_client(
+            config,
+            client_id=args.client_id,
+            server_address=args.server_address,
+            train_path=args.data_path,
+            validation_path=args.validation_data_path,
+            device=args.device,
+            poll_interval=args.poll_interval,
+            validation_fraction=args.validation_fraction,
+            root_certificate=args.tls_ca,
+            client_certificate=args.tls_client_certificate,
+            client_private_key=args.tls_client_private_key,
+        )
+        return
 
     if args.mode == "simulation":
         summary = run_simulation(
@@ -257,7 +296,7 @@ def run_training(
             )
             ReconstructionStatistics.save_many(restored.statistics, results_dir / "reconstruction_stats.json")
             ReconstructionStatistics.save_plots(restored.statistics, results_dir / "reconstruction")
-            _apply_restored_delta_to_model(
+            apply_restored_delta_to_model(
                 global_model,
                 restored.A_restored,
                 restored.B_restored,
@@ -653,38 +692,6 @@ def _prepare_classification_datasets(
             tokenized = tokenized.select(range(max_validation_rows))
         prepared[split_name] = tokenized
     return prepared
-
-
-def _apply_restored_delta_to_model(
-    model: torch.nn.Module,
-    A_restored: LoRAState,
-    B_restored: LoRAState,
-    scale: float = 1.0,
-) -> None:
-    """Apply restored LoRA deltas to the global model adapter weights."""
-
-    if scale <= 0 or scale > 1:
-        raise ValueError("server LoRA update scale must be in the interval (0, 1]")
-    state = model.state_dict()
-    with torch.no_grad():
-        for name, delta in {**A_restored, **B_restored}.items():
-            if name in state:
-                target = state[name].detach().cpu()
-                aligned_delta = _align_delta_shape(delta.detach().cpu(), target.shape).to(target.dtype)
-                state[name] = target + aligned_delta * scale
-    model.load_state_dict(state, strict=False)
-
-
-def _align_delta_shape(delta: torch.Tensor, target_shape: torch.Size) -> torch.Tensor:
-    """Pad or crop reconstructed LoRA deltas to the configured adapter shape."""
-
-    if delta.shape == target_shape:
-        return delta
-    aligned = torch.zeros(target_shape, dtype=delta.dtype)
-    rows = min(delta.shape[0], target_shape[0])
-    cols = min(delta.shape[1], target_shape[1])
-    aligned[:rows, :cols] = delta[:rows, :cols]
-    return aligned
 
 
 def _estimate_lora_bytes(config: AESFedLoRAConfig, model: torch.nn.Module) -> int:
@@ -1230,6 +1237,7 @@ def _apply_cli_config_overrides(
             "client_fraction": args.client_fraction,
             "partition_alpha": args.partition_alpha,
             "server_learning_rate": args.server_learning_rate,
+            "allow_stale_updates": args.allow_stale_updates,
         }
     )
     lora_overrides = _present_overrides(
@@ -1327,15 +1335,15 @@ def _validate_runtime_config(config: AESFedLoRAConfig) -> None:
         raise ValueError("--target-modules must include at least one module name")
 
 
-def _parse_args() -> argparse.Namespace:
+def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     """Parse command-line arguments."""
 
     parser = argparse.ArgumentParser(description="Run AES-FedLoRA")
     parser.add_argument(
         "--mode",
-        choices=("simulation", "train"),
+        choices=("simulation", "train", "server", "client"),
         default="simulation",
-        help="Run mode. Use train for real sequential CPU fine-tuning.",
+        help="Run mode: local simulation/training or distributed gRPC server/client.",
     )
     parser.add_argument(
         "--config-dir",
@@ -1361,6 +1369,22 @@ def _parse_args() -> argparse.Namespace:
         default=None,
         help="Optional cap for training rounds, useful for CPU smoke runs.",
     )
+    distributed = parser.add_argument_group("distributed gRPC")
+    distributed.add_argument("--bind-address", default="0.0.0.0:50051")
+    distributed.add_argument("--max-workers", type=int, default=None)
+    distributed.add_argument("--client-id", type=int, default=None)
+    distributed.add_argument("--server-address", default=None, help="gRPC server host:port")
+    distributed.add_argument("--data-path", type=Path, default=None, help="Client-local training CSV")
+    distributed.add_argument("--validation-data-path", type=Path, default=None)
+    distributed.add_argument("--validation-fraction", type=float, default=0.1)
+    distributed.add_argument("--device", default="cpu", help="Client device, for example cpu or cuda:0")
+    distributed.add_argument("--poll-interval", type=float, default=2.0)
+    distributed.add_argument("--server-tls-certificate", type=Path, default=None)
+    distributed.add_argument("--server-tls-private-key", type=Path, default=None)
+    distributed.add_argument("--server-client-ca-certificate", type=Path, default=None)
+    distributed.add_argument("--tls-ca", type=Path, default=None)
+    distributed.add_argument("--tls-client-certificate", type=Path, default=None)
+    distributed.add_argument("--tls-client-private-key", type=Path, default=None)
     project = parser.add_argument_group("project")
     project.add_argument("--project-name", default=None, help="Override project name.")
     project.add_argument("--project-description", default=None, help="Override project description.")
@@ -1394,6 +1418,12 @@ def _parse_args() -> argparse.Namespace:
         type=float,
         default=None,
         help="Server scale applied to aggregated LoRA deltas.",
+    )
+    federated.add_argument(
+        "--allow-stale-updates",
+        type=_str_to_bool,
+        default=None,
+        help="Carry delayed client updates into the next round: true or false.",
     )
     federated.add_argument(
         "--aggregation-mode",
@@ -1495,7 +1525,30 @@ def _parse_args() -> argparse.Namespace:
         default="AES-FedLoRA",
         help="Project name written into CodeCarbon emissions files.",
     )
-    return parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.mode == "server":
+        if args.max_workers is not None and args.max_workers <= 0:
+            parser.error("--max-workers must be greater than zero")
+        if args.server_tls_certificate is None and args.server_tls_private_key is not None:
+            parser.error("--server-tls-certificate is required with --server-tls-private-key")
+        if args.server_tls_private_key is None and args.server_tls_certificate is not None:
+            parser.error("--server-tls-private-key is required with --server-tls-certificate")
+    if args.mode == "client":
+        if args.client_id is None:
+            parser.error("--client-id is required in client mode")
+        if args.server_address is None:
+            parser.error("--server-address is required in client mode")
+        if args.data_path is None:
+            parser.error("--data-path is required in client mode")
+        if not 0 < args.validation_fraction < 1:
+            parser.error("--validation-fraction must be between zero and one")
+        if args.poll_interval <= 0:
+            parser.error("--poll-interval must be greater than zero")
+        if args.tls_client_certificate is None and args.tls_client_private_key is not None:
+            parser.error("--tls-client-certificate is required with --tls-client-private-key")
+        if args.tls_client_private_key is None and args.tls_client_certificate is not None:
+            parser.error("--tls-client-private-key is required with --tls-client-certificate")
+    return args
 
 
 if __name__ == "__main__":

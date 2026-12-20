@@ -225,6 +225,40 @@ def restore_global_adapters(
     )
 
 
+def apply_restored_delta_to_model(
+    model: torch.nn.Module,
+    A_restored: LoRAState,
+    B_restored: LoRAState,
+    scale: float = 1.0,
+) -> None:
+    """Apply reconstructed LoRA deltas to a global model."""
+
+    if scale <= 0 or scale > 1:
+        raise ValueError("server LoRA update scale must be in the interval (0, 1]")
+    state = model.state_dict()
+    with torch.no_grad():
+        for name, delta in {**A_restored, **B_restored}.items():
+            if name in state:
+                target = state[name].detach().cpu()
+                aligned_delta = _align_delta_shape(delta.detach().cpu(), target.shape).to(
+                    target.dtype
+                )
+                state[name] = target + aligned_delta * scale
+    model.load_state_dict(state, strict=False)
+
+
+def _align_delta_shape(delta: torch.Tensor, target_shape: torch.Size) -> torch.Tensor:
+    """Pad or crop a reconstructed delta to the configured adapter shape."""
+
+    if delta.shape == target_shape:
+        return delta
+    aligned = torch.zeros(target_shape, dtype=delta.dtype)
+    rows = min(delta.shape[0], target_shape[0])
+    cols = min(delta.shape[1], target_shape[1])
+    aligned[:rows, :cols] = delta[:rows, :cols]
+    return aligned
+
+
 def _reconstruction_error_curve(singular_values: torch.Tensor) -> list[float]:
     """Approximate error curve as remaining singular-value tail sum."""
 

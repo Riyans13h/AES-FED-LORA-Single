@@ -38,3 +38,7 @@ tabulate
 
 # Optional
 tensorboard
+
+# Distributed transport
+grpcio
+grpcio-tools

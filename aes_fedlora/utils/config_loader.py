@@ -114,6 +114,7 @@ class FederatedConfig:
     client_fraction: float
     partition_alpha: float = 0.5
     server_learning_rate: float = 0.2
+    allow_stale_updates: bool = True
 
 @dataclass(frozen=True)
 class LoRAConfig:
@@ -390,6 +391,7 @@ class ConfigLoader:
                 client_fraction=float(federated["client_fraction"]),
                 partition_alpha=float(federated.get("partition_alpha", 0.5)),
                 server_learning_rate=float(federated.get("server_learning_rate", 0.2)),
+                allow_stale_updates=bool(federated.get("allow_stale_updates", True)),
             ),
             lora=LoRAConfig(
                 lora_rank=int(lora["lora_rank"]),

@@ -1,0 +1,14 @@
+.git
+.github
+.venv
+__pycache__
+*.py[cod]
+.pytest_cache
+aes_fedlora/logs/*
+aes_fedlora/results/*
+aes_fedlora/checkpoints/*
+aes_fedlora/.cache
+.cache
+.env
+client-data/
+certs/

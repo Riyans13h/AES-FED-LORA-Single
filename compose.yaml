@@ -1,0 +1,123 @@
+services:
+  aes-fedlora-local:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aes-fedlora:local
+    environment:
+      SERVICE_ROLE: local
+      MODE: ${MODE:-}
+      CONFIG_DIR: ${CONFIG_DIR:-}
+      PROFILE: ${PROFILE:-}
+      OUTPUT_ROOT: ${OUTPUT_ROOT:-aes_fedlora}
+      MAX_ROUNDS: ${MAX_ROUNDS:-}
+      PROJECT_NAME: ${PROJECT_NAME:-}
+      PROJECT_DESCRIPTION: ${PROJECT_DESCRIPTION:-}
+      SEED: ${SEED:-}
+      MODEL_NAME: ${MODEL_NAME:-}
+      MODEL_TYPE: ${MODEL_TYPE:-}
+      DATASET_NAME: ${DATASET_NAME:-}
+      NUM_LABELS: ${NUM_LABELS:-}
+      MAX_SEQUENCE_LENGTH: ${MAX_SEQUENCE_LENGTH:-}
+      LORA_RANK: ${LORA_RANK:-}
+      LORA_ALPHA: ${LORA_ALPHA:-}
+      LORA_DROPOUT: ${LORA_DROPOUT:-}
+      TARGET_MODULES: ${TARGET_MODULES:-}
+      NUM_CLIENTS: ${NUM_CLIENTS:-}
+      BUFFER_SIZE: ${BUFFER_SIZE:-}
+      GLOBAL_ROUNDS: ${GLOBAL_ROUNDS:-}
+      CLIENT_FRACTION: ${CLIENT_FRACTION:-}
+      PARTITION_ALPHA: ${PARTITION_ALPHA:-}
+      SERVER_LEARNING_RATE: ${SERVER_LEARNING_RATE:-}
+      ALLOW_STALE_UPDATES: ${ALLOW_STALE_UPDATES:-}
+      AGGREGATION_MODE: ${AGGREGATION_MODE:-}
+      AGGREGATION_REDUCTION: ${AGGREGATION_REDUCTION:-}
+      LEARNING_RATE: ${LEARNING_RATE:-}
+      BATCH_SIZE: ${BATCH_SIZE:-}
+      LOCAL_EPOCHS: ${LOCAL_EPOCHS:-}
+      WEIGHT_DECAY: ${WEIGHT_DECAY:-}
+      WARMUP_RATIO: ${WARMUP_RATIO:-}
+      EARLY_STOPPING_EPSILON: ${EARLY_STOPPING_EPSILON:-}
+      EARLY_STOPPING_PATIENCE: ${EARLY_STOPPING_PATIENCE:-}
+      GRADIENT_ACCUMULATION_STEPS: ${GRADIENT_ACCUMULATION_STEPS:-}
+      MAX_GRAD_NORM: ${MAX_GRAD_NORM:-}
+      DATASET_FRACTION: ${DATASET_FRACTION:-}
+      DYNAMIC_BATCH_SIZE: ${DYNAMIC_BATCH_SIZE:-}
+      DATALOADER_NUM_WORKERS: ${DATALOADER_NUM_WORKERS:-}
+      CPU_POWER_WATTS: ${CPU_POWER_WATTS:-}
+      MIXED_PRECISION: ${MIXED_PRECISION:-}
+      VALIDATION_SAMPLE_SIZE: ${VALIDATION_SAMPLE_SIZE:-}
+      RECONSTRUCTION_MODE: ${RECONSTRUCTION_MODE:-}
+      ADAPTIVE_RANK_SVD: ${ADAPTIVE_RANK_SVD:-}
+      SVD_ENERGY_THRESHOLD: ${SVD_ENERGY_THRESHOLD:-}
+      CARBON_INTENSITY: ${CARBON_INTENSITY:-}
+      ENABLE_CODECARBON: ${ENABLE_CODECARBON:-}
+      CODECARBON_PROJECT_NAME: ${CODECARBON_PROJECT_NAME:-}
+    volumes:
+      - ./:/app
+      - aes-fedlora-cache:/app/aes_fedlora/.cache
+      - aes-fedlora-output:/app/aes_fedlora/results
+      - aes-fedlora-checkpoints:/app/aes_fedlora/checkpoints
+    stdin_open: true
+    tty: true
+
+  aes-fedlora-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aes-fedlora:local
+    environment:
+      SERVICE_ROLE: server
+      CONFIG_DIR: ${CONFIG_DIR:-aes_fedlora/configs}
+      PROFILE: ${PROFILE:-}
+      SERVER_BIND_ADDRESS: 0.0.0.0:${GRPC_CONTAINER_PORT:-50051}
+      SERVER_MAX_WORKERS: ${SERVER_MAX_WORKERS:-}
+      AGGREGATION_MODE: ${AGGREGATION_MODE:-}
+      AGGREGATION_REDUCTION: ${AGGREGATION_REDUCTION:-}
+      RECONSTRUCTION_MODE: ${RECONSTRUCTION_MODE:-}
+      ADAPTIVE_RANK_SVD: ${ADAPTIVE_RANK_SVD:-}
+      SVD_ENERGY_THRESHOLD: ${SVD_ENERGY_THRESHOLD:-}
+      SERVER_TLS_CERTIFICATE: ${SERVER_TLS_CERTIFICATE:-}
+      SERVER_TLS_PRIVATE_KEY: ${SERVER_TLS_PRIVATE_KEY:-}
+      SERVER_CLIENT_CA_CERTIFICATE: ${SERVER_CLIENT_CA_CERTIFICATE:-}
+    ports:
+      - "${GRPC_PORT:-50051}:${GRPC_CONTAINER_PORT:-50051}"
+    volumes:
+      - ./certs/server:/certs:ro
+      - ./aes_fedlora/configs:/app/aes_fedlora/configs:ro
+      - aes-fedlora-cache:/app/aes_fedlora/.cache
+      - aes-fedlora-output:/app/aes_fedlora/results
+      - aes-fedlora-checkpoints:/app/aes_fedlora/checkpoints
+
+  aes-fedlora-client:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aes-fedlora:local
+    environment:
+      SERVICE_ROLE: client
+      CONFIG_DIR: ${CONFIG_DIR:-aes_fedlora/configs}
+      PROFILE: ${PROFILE:-}
+      CLIENT_ID: ${CLIENT_ID:-}
+      SERVER_ADDRESS: ${SERVER_ADDRESS:-aes-fedlora-server:${GRPC_CONTAINER_PORT:-50051}}
+      CLIENT_DATA_PATH: ${CLIENT_DATA_PATH:-/client-data/train.csv}
+      CLIENT_VALIDATION_PATH: ${CLIENT_VALIDATION_PATH:-}
+      CLIENT_VALIDATION_FRACTION: ${CLIENT_VALIDATION_FRACTION:-}
+      CLIENT_DEVICE: ${CLIENT_DEVICE:-cpu}
+      CLIENT_POLL_INTERVAL: ${CLIENT_POLL_INTERVAL:-}
+      CLIENT_TLS_CA: ${CLIENT_TLS_CA:-}
+      CLIENT_TLS_CERTIFICATE: ${CLIENT_TLS_CERTIFICATE:-}
+      CLIENT_TLS_PRIVATE_KEY: ${CLIENT_TLS_PRIVATE_KEY:-}
+      HF_DATASETS_CACHE: /tmp/hf-datasets
+    volumes:
+      - ${CLIENT_HOST_DATA_PATH:-./client-data/train.csv}:/client-data/train.csv:ro
+      - ./aes_fedlora/configs:/app/aes_fedlora/configs:ro
+      - ./certs/client:/certs:ro
+      - aes-fedlora-cache:/app/aes_fedlora/.cache
+    stdin_open: true
+    tty: true
+
+volumes:
+  aes-fedlora-cache:
+  aes-fedlora-output:
+  aes-fedlora-checkpoints:

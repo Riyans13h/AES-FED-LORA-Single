@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package aes_fedlora.v1;
+
+service FederatedCoordinator {
+  rpc GetGlobalModel(ModelRequest) returns (ModelResponse);
+  rpc SubmitUpdate(ClientUpdate) returns (UpdateResponse);
+}
+
+message Tensor {
+  string name = 1;
+  string dtype = 2;
+  repeated int64 shape = 3;
+  bytes data = 4;
+}
+
+message ModelRequest {
+  int32 client_id = 1;
+  int32 known_version = 2;
+}
+
+message ModelResponse {
+  int32 version = 1;
+  bool training_complete = 2;
+  repeated Tensor adapters = 3;
+  string error = 4;
+}
+
+message ClientUpdate {
+  int32 client_id = 1;
+  int32 version = 2;
+  int32 epochs = 3;
+  repeated Tensor delta_a = 4;
+  repeated Tensor delta_b = 5;
+  double train_loss = 6;
+  bool has_train_loss = 7;
+  double validation_loss = 8;
+  bool has_validation_loss = 9;
+  double accuracy = 10;
+  bool has_accuracy = 11;
+  double training_time = 12;
+  double estimated_energy_kwh = 13;
+  bool has_estimated_energy_kwh = 14;
+  double timestamp = 15;
+}
+
+message UpdateResponse {
+  bool accepted = 1;
+  int32 current_version = 2;
+  bool training_complete = 3;
+  string error = 4;
+}
