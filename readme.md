@@ -469,22 +469,7 @@ The paper reports comprehensive results over 50 rounds for all dataset–model c
 
 For full tables and ablation studies, please refer to the [paper](#citation) (link to be added upon publication).
 
----
 
-## Citation
-
-If you use this code or framework in your research, please cite:
-
-```bibtex
-@article{riyansh2026aesfedlora,
-  title={AES-FedLoRA: Adaptive Early Stopping Federated Low-Rank Adaptation for Sustainable Large Language Models},
-  author={Riyansh, ...},
-  journal={arXiv preprint},
-  year={2026}
-}
-```
-
----
 
 ## License
 
