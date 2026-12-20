@@ -66,6 +66,43 @@ Run the dependency-light HTML UI:
 python -m aes_fedlora.dashboard.app --host 127.0.0.1 --port 8501
 ```
 
+CodeCarbon tracking is implemented in
+`aes_fedlora/utils/codecarbon_tracker.py`; training uses it for client and
+server scopes and saves per-scope measurements under
+`aes_fedlora/results/codecarbon/`.
+
+## Carbon measurement and research reporting
+
+Treat CodeCarbon results as **operational-emission estimates**, not as direct
+meter readings for every hardware component and not as a complete lifecycle
+assessment. CodeCarbon may estimate hardware power when direct measurements
+are unavailable; report this limitation alongside results.
+
+The training pipeline also writes estimated per-round emissions using
+`--carbon-intensity` (default: `0.45` kgCO2/kWh). This is a fallback
+assumption, not a cited regional grid factor. For research comparisons, provide
+a credible source, geographic region, and reference year for any configured
+grid-intensity value. When using CodeCarbon's regional estimate, report that
+source and the detected/selected region as well.
+
+For reproducibility, report the CodeCarbon version, hardware configuration,
+operating system, region/grid-factor source and year, and whether values came
+from CodeCarbon or the CPU-power fallback. Keep hardware and software
+configurations identical across compared models, repeat experiments, and
+report variability. The per-client/server CSVs are instrumented scopes; their
+sum should not be presented as a whole-workflow measurement because loading,
+evaluation, and report-generation work may fall outside those scopes.
+
+References:
+
+1. CodeCarbon, *Measurement Methodology* and *Accuracy and Limitations*:
+   [official documentation](https://docs.codecarbon.io/).
+2. CodeCarbon source repository: <https://github.com/mlco2/codecarbon>.
+3. CodeCarbon software citation: DOI
+   [10.5281/zenodo.4658424](https://doi.org/10.5281/zenodo.4658424).
+   Cite the DOI/version appropriate to the CodeCarbon release actually used;
+   do not assume this DOI describes every release.
+
 Run a quick smoke/debug profile:
 
 ```bash
@@ -121,6 +158,10 @@ The runnable project writes:
 - `aes_fedlora/results/`
 - `aes_fedlora/results/all_figures/`
 - `aes_fedlora/results/codecarbon/`
+- `aes_fedlora/results/codecarbon/client_measurements.csv`
+- `aes_fedlora/results/codecarbon/server_measurements.csv`
+- `aes_fedlora/results/codecarbon/clients/round_*_client_*_emissions.csv`
+- `aes_fedlora/results/codecarbon/server/round_*_server_emissions.csv`
 - `aes_fedlora/results/codecarbon_measurements.csv`
 - `aes_fedlora/results/cpu_feasibility_report.md`
 - `aes_fedlora/results/final_report/final_report.md`

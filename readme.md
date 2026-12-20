@@ -49,7 +49,10 @@ Federated fine‑tuning of LLMs is resource‑intensive. Conventional approaches
 3. **Asynchronous first‑K median aggregation** – The server aggregates the first `K` eligible client updates using a **coordinate‑wise median**, which is robust to outliers and reduces waiting time.
 4. **SVD‑based denoising** – After aggregation, the combined update is decomposed and reconstructed with only the top‑`r` singular components, filtering client‑specific noise.
 
-All of this is wrapped with a **sustainability tracking layer** that measures per‑client and server energy (kWh) and CO₂ emissions in real time.
+The project includes a sustainability tracking layer that records CodeCarbon
+operational-emission estimates for instrumented client and server scopes.
+These estimates are not direct meter readings for every hardware component and
+do not represent a complete lifecycle assessment.
 
 The framework is evaluated on three NLP classification tasks (IMDB sentiment, AG News topic classification, Emotion recognition) across four transformer backbones (DistilBERT, TinyBERT, MiniLM, ALBERT), under both IID and Non‑IID client data distributions.
 
@@ -63,7 +66,7 @@ The framework is evaluated on three NLP classification tasks (IMDB sentiment, AG
 - ✅ **Coordinate‑Wise Median** – Outlier‑robust aggregation (default), with weighted‑mean ablation available.
 - ✅ **Staleness Exclusion** – Clients whose training time exceeds `2×` the average are excluded from the current round.
 - ✅ **SVD Denoising** – Post‑aggregation SVD truncation reduces noise and keeps adapters compact.
-- ✅ **Energy & Carbon Tracking** – Integrated CodeCarbon measures consumption and converts to CO₂ using a carbon intensity factor.
+- ✅ **Energy & Carbon Tracking** – Integrated CodeCarbon records operational energy and emissions estimates; the CPU-power fallback is labeled separately.
 - ✅ **Streamlit Dashboard** – Visualise accuracy, loss, energy, carbon, and aggregation statistics in real time.
 - ✅ **Modular Design** – Easily swap datasets, backbones, and aggregation strategies.
 - ✅ **Comprehensive Checkpointing** – Save model state, metrics, and energy data every round.
@@ -390,6 +393,35 @@ Metrics reported:
 - Communication cost (total bytes transferred)
 - Total energy (kWh) and CO₂ emissions (kg)
 
+## Sustainability Measurement and Reporting
+
+CodeCarbon's hardware-energy and emissions outputs are estimates: some
+component power values may be estimated rather than directly measured. Results
+are operational emissions, not a complete lifecycle assessment. In this
+project, the per-round `carbon_emission` metric uses CPU-power estimates and
+the `--carbon-intensity` setting (default `0.45` kgCO2/kWh); this default is a
+fallback assumption, not a sourced regional grid factor. Cite the source,
+geographic region, and reference year for any grid-intensity value used in a
+research result. If relying on CodeCarbon's regional estimate, report the
+region and identify CodeCarbon as its source.
+
+For reproducible comparisons, report the CodeCarbon version, hardware and
+software configuration, emissions-factor region/source/year, repeated-run
+variability, and whether results are CodeCarbon estimates or CPU-power
+fallbacks. Keep hardware configurations identical across compared models.
+Client/server scope totals should not be described as whole-workflow totals:
+model/data loading, evaluation, and report generation may be outside the
+instrumented windows.
+
+References:
+
+1. CodeCarbon, *Measurement Methodology* and *Accuracy and Limitations*,
+   [official documentation](https://docs.codecarbon.io/).
+2. CodeCarbon source repository: <https://github.com/mlco2/codecarbon>.
+3. CodeCarbon software citation DOI:
+   [10.5281/zenodo.4658424](https://doi.org/10.5281/zenodo.4658424).
+   Cite the DOI/version appropriate to the release actually used.
+
 Visualisations are saved in `results/plots/`:
 - Loss / Accuracy vs round
 - Energy / Carbon per round
@@ -433,7 +465,7 @@ The paper reports comprehensive results over 50 rounds for all dataset–model c
 - **Adaptive early stopping** reduces client computation by 25–40% without hurting final accuracy.
 - **SVD denoising** consistently improves convergence speed and final performance compared to no denoising.
 - **Staleness exclusion** reduces the impact of stragglers, improving round time by 20–30%.
-- **Sustainability tracking** shows that AES‑FedLoRA cuts total CO₂ emissions by up to 35% compared to baseline FedAvg.
+- **Sustainability tracking** reports operational emissions estimates; comparisons require matched hardware, repeated runs, and a documented regional emissions factor.
 
 For full tables and ablation studies, please refer to the [paper](#citation) (link to be added upon publication).
 

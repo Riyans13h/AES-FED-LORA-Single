@@ -130,4 +130,7 @@ def test_report_generator_exports_final_report(tmp_path: Path) -> None:
     assert outputs["ablation_csv"].exists()
     assert outputs["sustainability_csv"].exists()
     assert outputs["markdown"].exists()
-    assert "Table 8.1" in outputs["markdown"].read_text(encoding="utf-8")
+    report = outputs["markdown"].read_text(encoding="utf-8")
+    assert "Table 8.1" in report
+    assert "operational-emission estimates" in report
+    assert "10.5281/zenodo.4658424" in report
